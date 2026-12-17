@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.UI;
 
 public static class MultiCameraFloatingSelfTest
 {
@@ -145,6 +147,29 @@ public static class MultiCameraFloatingSelfTest
             if (window.RemoteCameraImage.GetComponent<FloatingWindowPointerDragger>() == null)
             {
                 throw new InvalidOperationException("Floating window Trigger pointer dragger missing");
+            }
+            if (!(window.RemoteCameraImage.GetComponent<FloatingWindowPointerDragger>() is IPointerDownHandler))
+            {
+                throw new InvalidOperationException("FloatingWindowPointerDragger must implement IPointerDownHandler");
+            }
+            if (window.StatusLabel != null && window.StatusLabel.raycastTarget)
+            {
+                throw new InvalidOperationException("StatusLabel must not intercept raycasts during playback text updates");
+            }
+            TrackedDeviceGraphicRaycaster raycaster = window.GetComponentInChildren<TrackedDeviceGraphicRaycaster>(true);
+            if (raycaster == null || raycaster.checkFor3DOcclusion)
+            {
+                throw new InvalidOperationException("Floating window Canvas must have TrackedDeviceGraphicRaycaster with checkFor3DOcclusion=false");
+            }
+            BoxCollider[] colliders = window.GetComponents<BoxCollider>();
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                float frontZ = colliders[i].center.z - colliders[i].size.z * 0.5f;
+                if (frontZ >= -0.01f)
+                {
+                    throw new InvalidOperationException(
+                        $"Grab collider {i} front face ({frontZ:F4}) must sit clearly in front of Canvas (z=0) so UI does not occlude XRGrabInteractable");
+                }
             }
         }
         finally

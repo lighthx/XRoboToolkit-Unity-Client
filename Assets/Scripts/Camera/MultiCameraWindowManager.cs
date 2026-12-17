@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using com.picoxr.tobframwork.UI;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
@@ -121,10 +122,12 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             InputAction selectValueAction = actionMap.FindAction("Select Value");
             if (selectAction != null)
             {
+                EnsurePicoGripBinding(actionMap.name, selectAction, isValue: false);
                 selectAction.Enable();
                 selectInput.inputActionReferencePerformed = InputActionReference.Create(selectAction);
                 if (selectValueAction != null)
                 {
+                    EnsurePicoGripBinding(actionMap.name, selectValueAction, isValue: true);
                     selectValueAction.Enable();
                     selectInput.inputActionReferenceValue = InputActionReference.Create(selectValueAction);
                 }
@@ -137,6 +140,52 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             CrashProbe.Breadcrumb(
                 "multi_camera.interactor_select_bound",
                 $"interactors={interactors.Length} bound={boundCount}");
+        }
+    }
+
+    private static void EnsurePicoGripBinding(string actionMapName, InputAction action, bool isValue)
+    {
+        if (action == null || string.IsNullOrEmpty(actionMapName))
+        {
+            return;
+        }
+
+        string handTag;
+        if (actionMapName.IndexOf("RightHand", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            handTag = "{RightHand}";
+        }
+        else if (actionMapName.IndexOf("LeftHand", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            handTag = "{LeftHand}";
+        }
+        else
+        {
+            return;
+        }
+
+        string expectedPath = isValue
+            ? $"<PXR_Controller>{handTag}/grip"
+            : $"<PXR_Controller>{handTag}/gripPressed";
+
+        var bindings = action.bindings;
+        for (int i = 0; i < bindings.Count; i++)
+        {
+            if (string.Equals(bindings[i].path, expectedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        bool wasEnabled = action.enabled;
+        if (wasEnabled)
+        {
+            action.Disable();
+        }
+        action.AddBinding(expectedPath);
+        if (wasEnabled)
+        {
+            action.Enable();
         }
     }
 
@@ -234,7 +283,19 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         XRGrabInteractable grab = window.GetComponent<XRGrabInteractable>();
         if (grab != null)
         {
-            grab.selectEntered.AddListener(HandleAnyWindowGrabbed);
+            grab.selectEntered.AddListener(args =>
+            {
+                HandleAnyWindowGrabbed(args);
+                CrashProbe.Breadcrumb(
+                    "floating_window.grab_enter",
+                    $"stream={window.StreamId} port={window.Port} playing={window.IsPlaying}");
+            });
+            grab.selectExited.AddListener(_ =>
+            {
+                CrashProbe.Breadcrumb(
+                    "floating_window.grab_exit",
+                    $"stream={window.StreamId} port={window.Port} playing={window.IsPlaying}");
+            });
         }
         FloatingWindowPointerDragger[] draggers = window.GetComponentsInChildren<FloatingWindowPointerDragger>(true);
         for (int i = 0; i < draggers.Length; i++)
@@ -629,8 +690,8 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         rb.isKinematic = true;
 
         BoxCollider dragCollider = _launcherBarRoot.AddComponent<BoxCollider>();
-        dragCollider.size = new Vector3(760f * LauncherCanvasScale, 45f * LauncherCanvasScale, 0.02f);
-        dragCollider.center = new Vector3(0f, 50f * LauncherCanvasScale, 0.005f);
+        dragCollider.size = new Vector3(760f * LauncherCanvasScale, 45f * LauncherCanvasScale, 0.03f);
+        dragCollider.center = new Vector3(0f, 50f * LauncherCanvasScale, -0.01f);
 
         XRGrabInteractable grab = _launcherBarRoot.AddComponent<XRGrabInteractable>();
         grab.interactionLayers = InteractionLayerMask.GetMask("Default");
@@ -648,9 +709,16 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             typeof(RectTransform),
             typeof(Canvas),
             typeof(CanvasScaler),
-            typeof(TrackedDeviceGraphicRaycaster));
+            typeof(TrackedDeviceGraphicRaycasterEventCamera));
         canvasObj.transform.SetParent(_launcherBarRoot.transform, false);
         canvasObj.transform.localScale = Vector3.one * LauncherCanvasScale;
+
+        TrackedDeviceGraphicRaycaster barRaycaster = canvasObj.GetComponent<TrackedDeviceGraphicRaycaster>();
+        if (barRaycaster != null)
+        {
+            barRaycaster.checkFor3DOcclusion = false;
+            barRaycaster.ignoreReversedGraphics = false;
+        }
 
         Canvas canvas = canvasObj.GetComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;

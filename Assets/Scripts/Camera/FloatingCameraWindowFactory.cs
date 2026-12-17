@@ -1,4 +1,5 @@
 using System;
+using com.picoxr.tobframwork.UI;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -9,30 +10,145 @@ using UnityEngine.XR.Interaction.Toolkit.UI;
 /// <summary>
 /// Allows dragging a WorldSpace floating window with XR UI Press (Trigger / pinch)
 /// via TrackedDeviceGraphicRaycaster in addition to XRGrabInteractable (Grip / Select).
+/// Uses IPointerDownHandler + Update() polling of XRUIInputModule.GetTrackedDeviceModel
+/// (matching UISurroundDrag) so dragging starts immediately without hitting screen-space
+/// pixelDragThreshold issues and never drops if the ray moves off the Canvas or while
+/// video frames / status text update.
 /// </summary>
 public sealed class FloatingWindowPointerDragger
-    : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+    : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
 {
     private const float MinDragDistanceMeters = 0.35f;
     private const float MaxDragDistanceMeters = 4.5f;
 
     public Transform TargetRoot;
     public XRGrabInteractable GrabInteractable;
+    public RemoteCameraWindow Window;
     public Action OnDragStarted;
 
     private bool _dragging;
     private float _dragDistance;
     private Vector3 _positionOffset;
+    private Vector3 _dragStartPosition;
+    private IUIInteractor _pressedInteractor;
+    private XRUIInputModule _pressedInputModule;
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        BeginPointerDrag(eventData, "pointer_down");
+    }
 
     public void OnBeginDrag(PointerEventData eventData)
+    {
+        if (!_dragging)
+        {
+            BeginPointerDrag(eventData, "begin_drag");
+        }
+    }
+
+    public void OnDrag(PointerEventData eventData)
+    {
+        if (!_dragging || TargetRoot == null)
+        {
+            return;
+        }
+
+        if (GrabInteractable != null && GrabInteractable.isSelected)
+        {
+            EndDrag("grab_takeover");
+            return;
+        }
+
+        // When XRUIInputModule polling is active, Update() drives movement every frame
+        // even if the ray leaves the Canvas rect. Keep eventData fallback for non-XR callers.
+        if (_pressedInputModule != null && _pressedInteractor != null)
+        {
+            return;
+        }
+
+        if (TryGetPointerRay(eventData, out Vector3 origin, out Vector3 direction))
+        {
+            ApplyDragPose(origin, direction);
+        }
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        EndDrag("pointer_up");
+    }
+
+    public void OnEndDrag(PointerEventData eventData)
+    {
+        EndDrag("end_drag");
+    }
+
+    private void OnDisable()
+    {
+        EndDrag("disable");
+    }
+
+    private void Update()
+    {
+        if (!_dragging || TargetRoot == null)
+        {
+            return;
+        }
+
+        if (GrabInteractable != null && GrabInteractable.isSelected)
+        {
+            EndDrag("grab_takeover");
+            return;
+        }
+
+        if (_pressedInputModule == null || _pressedInteractor == null)
+        {
+            return;
+        }
+
+        if (!_pressedInputModule.GetTrackedDeviceModel(_pressedInteractor, out TrackedDeviceModel deviceModel))
+        {
+            EndDrag("model_missing");
+            return;
+        }
+
+        if (!deviceModel.select)
+        {
+            EndDrag("select_released");
+            return;
+        }
+
+        if (TryGetDeviceModelRay(in deviceModel, out Vector3 origin, out Vector3 direction))
+        {
+            ApplyDragPose(origin, direction);
+        }
+    }
+
+    private void BeginPointerDrag(PointerEventData eventData, string source)
     {
         if (TargetRoot == null || (GrabInteractable != null && GrabInteractable.isSelected))
         {
             return;
         }
 
-        if (!TryGetPointerRay(eventData, out Vector3 origin, out Vector3 direction))
+        _pressedInputModule = eventData.currentInputModule as XRUIInputModule;
+        TrackedDeviceEventData tracked = eventData as TrackedDeviceEventData;
+        _pressedInteractor = tracked != null ? tracked.interactor : null;
+
+        Vector3 origin;
+        Vector3 direction;
+        bool hasRay = TryGetPointerRay(eventData, out origin, out direction);
+        if (!hasRay &&
+            _pressedInputModule != null &&
+            _pressedInteractor != null &&
+            _pressedInputModule.GetTrackedDeviceModel(_pressedInteractor, out TrackedDeviceModel deviceModel))
         {
+            hasRay = TryGetDeviceModelRay(in deviceModel, out origin, out direction);
+        }
+
+        if (!hasRay)
+        {
+            _pressedInputModule = null;
+            _pressedInteractor = null;
             return;
         }
 
@@ -48,28 +164,16 @@ public sealed class FloatingWindowPointerDragger
             MaxDragDistanceMeters);
         Vector3 rayTarget = origin + direction * _dragDistance;
         _positionOffset = TargetRoot.position - rayTarget;
+        _dragStartPosition = TargetRoot.position;
         _dragging = true;
         OnDragStarted?.Invoke();
+
+        string label = Window != null ? $"{Window.StreamId}(:{Window.Port},playing={Window.IsPlaying})" : TargetRoot.name;
+        CrashProbe.Breadcrumb("floating_window.pointer_drag_start", $"target={label} source={source} dist={_dragDistance:F2}");
     }
 
-    public void OnDrag(PointerEventData eventData)
+    private void ApplyDragPose(Vector3 origin, Vector3 direction)
     {
-        if (!_dragging || TargetRoot == null)
-        {
-            return;
-        }
-
-        if (GrabInteractable != null && GrabInteractable.isSelected)
-        {
-            _dragging = false;
-            return;
-        }
-
-        if (!TryGetPointerRay(eventData, out Vector3 origin, out Vector3 direction))
-        {
-            return;
-        }
-
         Vector3 targetPos = origin + direction * _dragDistance + _positionOffset;
         TargetRoot.position = targetPos;
 
@@ -84,9 +188,54 @@ public sealed class FloatingWindowPointerDragger
         }
     }
 
-    public void OnEndDrag(PointerEventData eventData)
+    private void EndDrag(string reason)
     {
+        if (!_dragging)
+        {
+            _pressedInteractor = null;
+            _pressedInputModule = null;
+            return;
+        }
+
+        float moved = TargetRoot != null ? Vector3.Distance(_dragStartPosition, TargetRoot.position) : 0f;
+        string label = Window != null ? $"{Window.StreamId}(:{Window.Port},playing={Window.IsPlaying})" : (TargetRoot != null ? TargetRoot.name : "null");
+        CrashProbe.Breadcrumb("floating_window.pointer_drag_end", $"target={label} reason={reason} moved={moved:F3}");
+
         _dragging = false;
+        _pressedInteractor = null;
+        _pressedInputModule = null;
+    }
+
+    private static bool TryGetDeviceModelRay(
+        in TrackedDeviceModel deviceModel,
+        out Vector3 origin,
+        out Vector3 direction)
+    {
+        if (deviceModel.raycastPoints != null && deviceModel.raycastPoints.Count >= 2)
+        {
+            origin = deviceModel.raycastPoints[0];
+            Vector3 delta = deviceModel.raycastPoints[1] - origin;
+            if (delta.sqrMagnitude < 1e-6f)
+            {
+                delta = deviceModel.raycastPoints[deviceModel.raycastPoints.Count - 1] - origin;
+            }
+            if (delta.sqrMagnitude > 1e-6f)
+            {
+                direction = delta.normalized;
+                return true;
+            }
+        }
+
+        origin = deviceModel.position;
+        Vector3 forward = deviceModel.orientation * Vector3.forward;
+        if (forward.sqrMagnitude > 1e-6f)
+        {
+            direction = forward.normalized;
+            return true;
+        }
+
+        direction = Vector3.forward;
+        return false;
     }
 
     private static bool TryGetPointerRay(
@@ -172,23 +321,28 @@ public static class FloatingCameraWindowFactory
 
         // Place grab colliders over both the video display region and the left
         // title bar region (leaving the top-right action buttons unobstructed).
+        // Position the collider front face 2.5cm in front of the Canvas plane (z = 0)
+        // so XRRayInteractor's 3D physics raycast always hits the XRGrabInteractable
+        // before the UI Canvas (avoiding XRRayInteractor.GetValidTargets UI occlusion),
+        // while TrackedDeviceGraphicRaycaster (checkFor3DOcclusion = false) still
+        // receives all button clicks and Trigger pointer drags cleanly.
         BoxCollider grabCollider = root.AddComponent<BoxCollider>();
         float videoWidthMeters = VideoWidthPx * CanvasScale;
         float videoHeightMeters = VideoHeightPx * CanvasScale;
         float headerMeters = HeaderHeightPx * CanvasScale;
         float windowWidthMeters = WindowWidthPx * CanvasScale;
         float windowHeightMeters = WindowHeightPx * CanvasScale;
-        grabCollider.size = new Vector3(videoWidthMeters, videoHeightMeters, 0.02f);
-        grabCollider.center = new Vector3(0f, -headerMeters * 0.5f, 0.005f);
+        grabCollider.size = new Vector3(videoWidthMeters, videoHeightMeters, 0.03f);
+        grabCollider.center = new Vector3(0f, -headerMeters * 0.5f, -0.01f);
 
         BoxCollider titleGrabCollider = root.AddComponent<BoxCollider>();
         float buttonsZoneMeters = 260f * CanvasScale;
         float titleWidthMeters = Mathf.Max(0.1f, windowWidthMeters - buttonsZoneMeters);
-        titleGrabCollider.size = new Vector3(titleWidthMeters, headerMeters, 0.02f);
+        titleGrabCollider.size = new Vector3(titleWidthMeters, headerMeters, 0.03f);
         titleGrabCollider.center = new Vector3(
             -buttonsZoneMeters * 0.5f,
             (windowHeightMeters - headerMeters) * 0.5f,
-            0.005f);
+            -0.01f);
 
         XRGrabInteractable grab = root.AddComponent<XRGrabInteractable>();
         grab.interactionLayers = InteractionLayerMask.GetMask("Default");
@@ -207,11 +361,18 @@ public static class FloatingCameraWindowFactory
             typeof(RectTransform),
             typeof(Canvas),
             typeof(CanvasScaler),
-            typeof(TrackedDeviceGraphicRaycaster));
+            typeof(TrackedDeviceGraphicRaycasterEventCamera));
         canvasObj.transform.SetParent(root.transform, false);
         canvasObj.transform.localPosition = Vector3.zero;
         canvasObj.transform.localRotation = Quaternion.identity;
         canvasObj.transform.localScale = Vector3.one * CanvasScale;
+
+        TrackedDeviceGraphicRaycaster raycaster = canvasObj.GetComponent<TrackedDeviceGraphicRaycaster>();
+        if (raycaster != null)
+        {
+            raycaster.checkFor3DOcclusion = false;
+            raycaster.ignoreReversedGraphics = false;
+        }
 
         Canvas canvas = canvasObj.GetComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
@@ -225,14 +386,17 @@ public static class FloatingCameraWindowFactory
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
         scaler.dynamicPixelsPerUnit = 10f;
 
-        // Outer frame background.
+        // Outer frame background (draggable with Trigger via FloatingWindowPointerDragger).
         GameObject frameObj = CreateUiObject("Frame", canvasObj.transform);
         StretchFill(frameObj.GetComponent<RectTransform>());
         Image frameBg = frameObj.AddComponent<Image>();
         frameBg.color = new Color(0.08f, 0.10f, 0.14f, 0.92f);
-        frameBg.raycastTarget = false;
+        frameBg.raycastTarget = true;
+        FloatingWindowPointerDragger frameDragger = frameObj.AddComponent<FloatingWindowPointerDragger>();
+        frameDragger.TargetRoot = root.transform;
+        frameDragger.GrabInteractable = grab;
 
-        // Top header bar (non-grab zone with title + action buttons).
+        // Top header bar (draggable with Trigger anywhere outside the action buttons).
         GameObject headerObj = CreateUiObject("Header", frameObj.transform);
         RectTransform headerRect = headerObj.GetComponent<RectTransform>();
         headerRect.anchorMin = new Vector2(0f, 1f);
@@ -242,11 +406,15 @@ public static class FloatingCameraWindowFactory
         headerRect.sizeDelta = new Vector2(0f, HeaderHeightPx);
         Image headerBg = headerObj.AddComponent<Image>();
         headerBg.color = new Color(0.13f, 0.17f, 0.24f, 0.96f);
-        headerBg.raycastTarget = false;
+        headerBg.raycastTarget = true;
+        FloatingWindowPointerDragger headerDragger = headerObj.AddComponent<FloatingWindowPointerDragger>();
+        headerDragger.TargetRoot = root.transform;
+        headerDragger.GrabInteractable = grab;
 
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
-        // Status / title label (draggable with Trigger via FloatingWindowPointerDragger).
+        // Status / title label (non-raycastable so status text rebuilds during playback
+        // never disturb raycasts; pointer events hit Header's FloatingWindowPointerDragger).
         GameObject titleObj = CreateUiObject("TitleText", headerObj.transform);
         RectTransform titleRect = titleObj.GetComponent<RectTransform>();
         titleRect.anchorMin = new Vector2(0f, 0f);
@@ -260,11 +428,8 @@ public static class FloatingCameraWindowFactory
         statusText.alignment = TextAnchor.MiddleLeft;
         statusText.horizontalOverflow = HorizontalWrapMode.Overflow;
         statusText.verticalOverflow = VerticalWrapMode.Truncate;
-        statusText.raycastTarget = true;
+        statusText.raycastTarget = false;
         statusText.text = $"{config.Title}  [Listening :{config.Port}]";
-        FloatingWindowPointerDragger titleDragger = titleObj.AddComponent<FloatingWindowPointerDragger>();
-        titleDragger.TargetRoot = root.transform;
-        titleDragger.GrabInteractable = grab;
 
         // Video RawImage area (draggable with Trigger via FloatingWindowPointerDragger
         // and with Grip/Select via XRGrabInteractable).
@@ -289,6 +454,9 @@ public static class FloatingCameraWindowFactory
         window.StatusLabel = statusText;
         window.ConfigureFloating(config.StreamId, config.Title);
         window.NotifyLegacyPcCamera = config.NotifyLegacyPcCamera;
+        frameDragger.Window = window;
+        headerDragger.Window = window;
+        videoDragger.Window = window;
         root.transform.position = worldPosition;
         root.transform.rotation = worldRotation;
         root.transform.localScale = Vector3.one;
