@@ -32,6 +32,18 @@ public class RemoteCameraWindow : MonoBehaviour
     [Tooltip("Optional status indicator dot colored by stream state (playing/waiting/stopped).")]
     public Image StatusDotImage;
 
+    [Tooltip("Optional AspectRatioFitter keeping the decoded video strictly aspect-fit without stretch or crop.")]
+    public AspectRatioFitter VideoAspectRatioFitter;
+
+    [Tooltip("Optional viewport RectTransform containing the aspect-fit video RawImage.")]
+    public RectTransform VideoViewportRect;
+
+    [Tooltip("Optional opaque placeholder shown when waiting or when signal is lost to prevent stale frames.")]
+    public GameObject NoSignalOverlay;
+
+    [Tooltip("Optional text label inside NoSignalOverlay.")]
+    public Text NoSignalLabel;
+
     [Tooltip("Smooth follow interpolation speed for floating window Follow mode.")]
     public float SmoothFollowPositionSpeed = 6f;
 
@@ -44,6 +56,8 @@ public class RemoteCameraWindow : MonoBehaviour
 
     private bool _listening;
     private bool _isPlaying;
+    private bool _hasActiveSignal;
+    private bool _everReceivedFrame;
     private bool _isLocked;
     private bool _smoothFollowHead;
     private bool _hasFollowOffset;
@@ -59,6 +73,9 @@ public class RemoteCameraWindow : MonoBehaviour
     private float _nextDecoderPollRealtime;
     private float _nextHealthRealtime;
     private float _nextServerCheckRealtime;
+    private float _lastFrameReceivedRealtime = -1f;
+    private int _currentVideoWidth;
+    private int _currentVideoHeight;
     private int _decoderPolls;
     private int _textureUpdates;
     private int _hitchFrames;
@@ -67,18 +84,27 @@ public class RemoteCameraWindow : MonoBehaviour
     private float _frameDeltaMaxMs;
     private float _lastMeasuredFps;
 
+    public const float SignalLossTimeoutSeconds = 2.5f;
     private const float HealthIntervalSeconds = 5f;
     private const float ServerLivenessCheckIntervalSeconds = 1.5f;
     private const float HitchThresholdMs = 25f;
 
     public bool IsListening => _listening;
     public bool IsPlaying => _isPlaying;
+    public bool HasActiveSignal => _hasActiveSignal;
     public bool IsLocked => _isLocked;
     public bool SmoothFollowHead => _smoothFollowHead;
     public int Port => _port;
     public string StreamId => _streamId;
     public string WindowTitle => _windowTitle;
     public float LastMeasuredFps => _lastMeasuredFps;
+    public float LastFrameReceivedRealtime => _lastFrameReceivedRealtime;
+    public int CurrentVideoWidth => _currentVideoWidth;
+    public int CurrentVideoHeight => _currentVideoHeight;
+    public float CurrentVideoAspectRatio =>
+        _currentVideoWidth > 0 && _currentVideoHeight > 0
+            ? (float)_currentVideoWidth / _currentVideoHeight
+            : 0f;
 
     public event Action<RemoteCameraWindow> OnWindowClosed;
     public event Action<RemoteCameraWindow, bool> OnLockStateChanged;
@@ -114,7 +140,132 @@ public class RemoteCameraWindow : MonoBehaviour
         _windowTitle = string.IsNullOrWhiteSpace(title)
             ? (_port > 0 ? MultiCameraPortUtility.GetDefaultTitleForPort(_port) : _streamId)
             : title.Trim();
-        RefreshStatusLabel("Waiting");
+        _everReceivedFrame = false;
+        _lastFrameReceivedRealtime = -1f;
+        SetNoSignalVisualState("Waiting", "WAITING");
+    }
+
+    /// <summary>
+    /// Dynamically adapts the floating video display area to preserve the exact source
+    /// aspect ratio (Aspect-Fit inside VideoViewport, 0 stretch, 0 crop, 100% opaque).
+    /// </summary>
+    public void ApplyVideoAspectRatio(int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        _currentVideoWidth = width;
+        _currentVideoHeight = height;
+        float aspect = (float)width / height;
+
+        if (RemoteCameraImage != null)
+        {
+            RemoteCameraImage.color = Color.white;
+            RemoteCameraImage.uvRect = new Rect(0f, 0f, 1f, 1f);
+        }
+
+        if (VideoAspectRatioFitter == null && RemoteCameraImage != null)
+        {
+            VideoAspectRatioFitter = RemoteCameraImage.GetComponent<AspectRatioFitter>();
+        }
+
+        if (VideoAspectRatioFitter != null)
+        {
+            VideoAspectRatioFitter.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
+            VideoAspectRatioFitter.aspectRatio = aspect;
+            VideoAspectRatioFitter.SetLayoutHorizontal();
+            VideoAspectRatioFitter.SetLayoutVertical();
+        }
+    }
+
+    /// <summary>
+    /// Marks a newly decoded video frame at the given timestamp, updating aspect ratio
+    /// and switching from No-Signal placeholder to live opaque video rendering.
+    /// </summary>
+    public void NotifyFrameReceived(float realtimeNow, int decodedWidth = 0, int decodedHeight = 0)
+    {
+        _lastFrameReceivedRealtime = realtimeNow;
+        _everReceivedFrame = true;
+
+        if (decodedWidth > 0 && decodedHeight > 0 &&
+            (decodedWidth != _currentVideoWidth || decodedHeight != _currentVideoHeight))
+        {
+            ApplyVideoAspectRatio(decodedWidth, decodedHeight);
+            CrashProbe.Breadcrumb(
+                "remote_video.aspect_changed",
+                $"stream={_streamId} port={_port} size={decodedWidth}x{decodedHeight} aspect={CurrentVideoAspectRatio:F4}");
+        }
+
+        if (!_hasActiveSignal)
+        {
+            _hasActiveSignal = true;
+            _isPlaying = true;
+            if (RemoteCameraImage != null)
+            {
+                RemoteCameraImage.color = Color.white;
+                RemoteCameraImage.uvRect = new Rect(0f, 0f, 1f, 1f);
+                RemoteCameraImage.enabled = true;
+            }
+            if (NoSignalOverlay != null)
+            {
+                NoSignalOverlay.SetActive(false);
+            }
+            RefreshStatusLabel("Playing");
+            CrashProbe.Breadcrumb(
+                "remote_video.playing",
+                $"stream={_streamId} port={_port} has_texture={HasBoundTexture()} size={_currentVideoWidth}x{_currentVideoHeight}");
+        }
+    }
+
+    /// <summary>
+    /// Checks whether the stream has exceeded SignalLossTimeoutSeconds without a new frame.
+    /// When timed out, hides the stale RawImage and activates the opaque No-Signal overlay.
+    /// </summary>
+    public bool EvaluateSignalTimeout(float realtimeNow)
+    {
+        if (!_hasActiveSignal || _lastFrameReceivedRealtime < 0f)
+        {
+            return false;
+        }
+
+        float silentSeconds = realtimeNow - _lastFrameReceivedRealtime;
+        if (silentSeconds < SignalLossTimeoutSeconds)
+        {
+            return false;
+        }
+
+        SetNoSignalVisualState("No Signal", "WAITING");
+        CrashProbe.Breadcrumb(
+            "remote_video.signal_lost",
+            $"stream={_streamId} port={_port} silent_sec={silentSeconds:F2}");
+        return true;
+    }
+
+    public void SetNoSignalVisualState(string headerStatus, string overlayReason)
+    {
+        _hasActiveSignal = false;
+        _isPlaying = false;
+        _lastMeasuredFps = 0f;
+
+        if (IsFloatingWindow)
+        {
+            if (RemoteCameraImage != null)
+            {
+                RemoteCameraImage.enabled = false;
+            }
+            if (NoSignalOverlay != null)
+            {
+                NoSignalOverlay.SetActive(true);
+            }
+            if (NoSignalLabel != null)
+            {
+                NoSignalLabel.text = FormatNoSignalOverlayText(_port, overlayReason);
+            }
+        }
+
+        RefreshStatusLabel(headerStatus);
     }
 
     public void SetLocked(bool locked)
@@ -273,7 +424,10 @@ public class RemoteCameraWindow : MonoBehaviour
             _windowTitle = MultiCameraPortUtility.GetDefaultTitleForPort(port);
         }
         ResetPerformanceWindow();
-        RefreshStatusLabel("Waiting");
+        _everReceivedFrame = false;
+        _lastFrameReceivedRealtime = -1f;
+        ApplyVideoAspectRatio(_resolutionWidth, _resolutionHeight);
+        SetNoSignalVisualState("Waiting", "WAITING");
 
         _listenCoroutine = StartCoroutine(OnStartListen(port));
     }
@@ -295,6 +449,8 @@ public class RemoteCameraWindow : MonoBehaviour
         bool wasListening = _listening;
         _listening = false;
         _isPlaying = false;
+        _hasActiveSignal = false;
+        _lastFrameReceivedRealtime = -1f;
         _lastMeasuredFps = 0f;
 
         if (_texture != null)
@@ -312,7 +468,7 @@ public class RemoteCameraWindow : MonoBehaviour
             TcpHandler.SendFunctionValue("StopReceivePcCamera", "");
         }
 
-        RefreshStatusLabel("Stopped");
+        SetNoSignalVisualState("Stopped", "STOPPED");
     }
 
     private void OnDisable()
@@ -444,14 +600,14 @@ public class RemoteCameraWindow : MonoBehaviour
                 _decoder.UpdateTexture();
                 GL.InvalidateState();
                 _textureUpdates++;
-                if (!_isPlaying)
+                int decodedW = 0;
+                int decodedH = 0;
+                if (!_decoder.TryGetDecodedFrameSize(out decodedW, out decodedH) || decodedW <= 0 || decodedH <= 0)
                 {
-                    _isPlaying = true;
-                    RefreshStatusLabel("Playing");
-                    CrashProbe.Breadcrumb(
-                        "remote_video.playing",
-                        $"stream={_streamId} port={_port} has_texture={HasBoundTexture()}");
+                    decodedW = _texture != null ? _texture.width : _resolutionWidth;
+                    decodedH = _texture != null ? _texture.height : _resolutionHeight;
                 }
+                NotifyFrameReceived(now, decodedW, decodedH);
             }
             double elapsedMs =
                 (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 /
@@ -461,14 +617,25 @@ public class RemoteCameraWindow : MonoBehaviour
             _decoderPollMaxMs = System.Math.Max(_decoderPollMaxMs, elapsedMs);
         }
 
+        // Clear stale frames promptly if no new decoded frame arrives within SignalLossTimeoutSeconds.
+        EvaluateSignalTimeout(now);
+
         // com.picovr.robotassistantlib.MediaDecoder's TCP ServerSocket is single-shot:
         // once a sender disconnects, its tcpThread exits and closes the ServerSocket.
-        // Automatically restart the TCP listener so subsequent senders can reconnect.
+        // Immediately clear any stale frame and automatically restart the TCP listener
+        // so subsequent senders can reconnect.
         if (_listening && now >= _nextServerCheckRealtime)
         {
             _nextServerCheckRealtime = now + ServerLivenessCheckIntervalSeconds;
             if (!_decoder.IsServerThreadAlive())
             {
+                if (_hasActiveSignal)
+                {
+                    SetNoSignalVisualState("No Signal", "WAITING");
+                    CrashProbe.Breadcrumb(
+                        "remote_video.disconnected",
+                        $"stream={_streamId} port={_port}");
+                }
                 _decoder.StartServer(_port, false);
                 CrashProbe.Breadcrumb(
                     "remote_video.server_restarted",
@@ -480,23 +647,27 @@ public class RemoteCameraWindow : MonoBehaviour
         {
             float windowSeconds = HealthIntervalSeconds;
             _lastMeasuredFps = _textureUpdates / windowSeconds;
-            bool playingNow = _textureUpdates > 0;
+            bool playingNow = _hasActiveSignal && _textureUpdates > 0;
             _isPlaying = playingNow;
             double averagePollMs = _decoderPolls > 0
                 ? _decoderPollTotalMs / _decoderPolls
                 : 0.0;
             CrashProbe.Breadcrumb(
                 "remote_video.health",
-                $"stream={_streamId} port={_port} state={(playingNow ? "playing" : "waiting")} " +
+                $"stream={_streamId} port={_port} state={(playingNow ? "playing" : (_everReceivedFrame ? "no_signal" : "waiting"))} " +
                 $"has_texture={HasBoundTexture()} configured={_resolutionWidth}x{_resolutionHeight}@{_videoFps} " +
-                $"bitrate={_bitrate} texture_fps={_lastMeasuredFps:F1} " +
+                $"decoded={_currentVideoWidth}x{_currentVideoHeight} bitrate={_bitrate} texture_fps={_lastMeasuredFps:F1} " +
                 $"polls={_decoderPolls} poll_avg_ms={averagePollMs:F3} " +
                 $"poll_max_ms={_decoderPollMaxMs:F3} hitch_frames={_hitchFrames} " +
                 $"frame_max_ms={_frameDeltaMaxMs:F1}");
-            RefreshStatusLabel(
-                playingNow
-                    ? $"{_lastMeasuredFps:F1} fps"
-                    : "Waiting");
+            if (playingNow)
+            {
+                RefreshStatusLabel($"{_lastMeasuredFps:F1} fps");
+            }
+            else if (!_hasActiveSignal)
+            {
+                RefreshStatusLabel(_everReceivedFrame ? "No Signal" : "Waiting");
+            }
             ResetPerformanceWindow();
         }
     }
@@ -506,12 +677,21 @@ public class RemoteCameraWindow : MonoBehaviour
         return _texture != null && RemoteCameraImage != null && RemoteCameraImage.texture == _texture;
     }
 
+    public static string FormatNoSignalOverlayText(int port, string reason)
+    {
+        string trimmedReason = string.IsNullOrWhiteSpace(reason) ? "WAITING" : reason.Trim().ToUpperInvariant();
+        return port > 0
+            ? $"NO SIGNAL\n{trimmedReason} :{port}"
+            : $"NO SIGNAL\n{trimmedReason}";
+    }
+
     public static string FormatStatusText(string windowTitle, int port, string status)
     {
         string trimmedStatus = string.IsNullOrWhiteSpace(status) ? "Waiting" : status.Trim();
         bool isWaiting = string.Equals(trimmedStatus, "Waiting", StringComparison.OrdinalIgnoreCase);
+        bool isNoSignal = string.Equals(trimmedStatus, "No Signal", StringComparison.OrdinalIgnoreCase);
         bool isStopped = string.Equals(trimmedStatus, "Stopped", StringComparison.OrdinalIgnoreCase);
-        if (isWaiting || isStopped)
+        if (isWaiting || isNoSignal || isStopped)
         {
             return port > 0 ? $"{trimmedStatus} :{port}" : trimmedStatus;
         }
@@ -523,8 +703,9 @@ public class RemoteCameraWindow : MonoBehaviour
     {
         string trimmedStatus = string.IsNullOrWhiteSpace(status) ? "Waiting" : status.Trim();
         bool isWaiting = string.Equals(trimmedStatus, "Waiting", StringComparison.OrdinalIgnoreCase);
+        bool isNoSignal = string.Equals(trimmedStatus, "No Signal", StringComparison.OrdinalIgnoreCase);
         bool isStopped = string.Equals(trimmedStatus, "Stopped", StringComparison.OrdinalIgnoreCase);
-        bool isPlayingStatus = !isWaiting && !isStopped;
+        bool isPlayingStatus = !isWaiting && !isNoSignal && !isStopped;
 
         if (StatusLabel != null)
         {
@@ -539,6 +720,10 @@ public class RemoteCameraWindow : MonoBehaviour
             if (isPlayingStatus)
             {
                 StatusDotImage.color = SpatialUiStyle.StatusPlayingDotColor;
+            }
+            else if (isNoSignal)
+            {
+                StatusDotImage.color = SpatialUiStyle.StatusNoSignalDotColor;
             }
             else if (isStopped)
             {

@@ -23,6 +23,8 @@ public class MediaDecoder : IDisposable
     public int Port { get; private set; }
     public int Width { get; private set; }
     public int Height { get; private set; }
+    public int DecodedWidth { get; private set; }
+    public int DecodedHeight { get; private set; }
     public bool IsInitialized => _initialized && !_disposed;
     public bool IsServerStarted => _serverStarted && !_disposed;
 
@@ -49,6 +51,8 @@ public class MediaDecoder : IDisposable
     {
         Width = width;
         Height = height;
+        DecodedWidth = width;
+        DecodedHeight = height;
         LogWindow.Info(
             $"Initializing MediaDecoder instance with texture ID: {unityTextureId}, size: {width}x{height}");
 
@@ -111,6 +115,87 @@ public class MediaDecoder : IDisposable
         }
 
         _javaObj.Call("updateTexture");
+    }
+
+    /// <summary>
+    /// Queries the actual decoded video dimensions from Android MediaCodec.getOutputFormat()
+    /// (accounting for H.264 crop rectangles when present) so the UI can preserve exact
+    /// source aspect ratio even when the incoming stream differs from the initial texture size.
+    /// </summary>
+    public bool TryGetDecodedFrameSize(out int decodedWidth, out int decodedHeight)
+    {
+        if (!_disposed && _initialized && _javaObj != null)
+        {
+            try
+            {
+                using (AndroidJavaObject codec = _javaObj.Get<AndroidJavaObject>("mediaCodec"))
+                {
+                    if (codec != null)
+                    {
+                        using (AndroidJavaObject format = codec.Call<AndroidJavaObject>("getOutputFormat"))
+                        {
+                            if (format != null)
+                            {
+                                int w = 0;
+                                int h = 0;
+                                bool hasCrop =
+                                    format.Call<bool>("containsKey", "crop-left") &&
+                                    format.Call<bool>("containsKey", "crop-right") &&
+                                    format.Call<bool>("containsKey", "crop-top") &&
+                                    format.Call<bool>("containsKey", "crop-bottom");
+                                if (hasCrop)
+                                {
+                                    int left = format.Call<int>("getInteger", "crop-left");
+                                    int right = format.Call<int>("getInteger", "crop-right");
+                                    int top = format.Call<int>("getInteger", "crop-top");
+                                    int bottom = format.Call<int>("getInteger", "crop-bottom");
+                                    w = right - left + 1;
+                                    h = bottom - top + 1;
+                                }
+                                else if (format.Call<bool>("containsKey", "width") &&
+                                         format.Call<bool>("containsKey", "height"))
+                                {
+                                    w = format.Call<int>("getInteger", "width");
+                                    h = format.Call<int>("getInteger", "height");
+                                }
+
+                                if (w > 0 && h > 0)
+                                {
+                                    DecodedWidth = w;
+                                    DecodedHeight = h;
+                                    decodedWidth = w;
+                                    decodedHeight = h;
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // MediaCodec.getOutputFormat() may throw IllegalStateException before
+                // the first output buffer is produced; fall back to cached dimensions.
+            }
+        }
+
+        if (DecodedWidth > 0 && DecodedHeight > 0)
+        {
+            decodedWidth = DecodedWidth;
+            decodedHeight = DecodedHeight;
+            return true;
+        }
+
+        if (Width > 0 && Height > 0)
+        {
+            decodedWidth = Width;
+            decodedHeight = Height;
+            return true;
+        }
+
+        decodedWidth = 0;
+        decodedHeight = 0;
+        return false;
     }
 
     public void StopServer()

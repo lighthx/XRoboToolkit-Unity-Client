@@ -7,9 +7,14 @@ using UnityEngine;
 public static class SpatialUiStyle
 {
     // Deep-space charcoal translucent card surface (#12161F @ 90% alpha).
-    public static readonly Color CardBackgroundColor = new Color(0.071f, 0.086f, 0.122f, 0.90f);
-    public static readonly Color HeaderBackgroundColor = new Color(0.094f, 0.118f, 0.169f, 0.92f);
+    public static readonly Color CardBackgroundColor = new Color(0.071f, 0.086f, 0.122f, 0.94f);
+    public static readonly Color HeaderBackgroundColor = new Color(0.094f, 0.118f, 0.169f, 0.96f);
     public static readonly Color LauncherBackgroundColor = new Color(0.071f, 0.086f, 0.122f, 0.90f);
+    public static readonly Color VideoViewportBackgroundColor = new Color(0.020f, 0.027f, 0.043f, 1.0f);
+    public static readonly Color NoSignalBackgroundColor = new Color(0.043f, 0.059f, 0.090f, 1.0f);
+    public static readonly Color NoSignalTextColor = new Color(0.886f, 0.910f, 0.941f, 1.0f);
+
+    public const int SharpBorderThicknessPx = 4;
 
     // Dynamic border states.
     public static readonly Color BorderIdleColor = new Color(0.24f, 0.30f, 0.40f, 0.55f);
@@ -30,6 +35,7 @@ public static class SpatialUiStyle
     // Status indicator dot & text colors.
     public static readonly Color StatusPlayingDotColor = new Color(0.204f, 0.827f, 0.600f, 1f);  // #34D399
     public static readonly Color StatusWaitingDotColor = new Color(0.580f, 0.639f, 0.722f, 0.85f);
+    public static readonly Color StatusNoSignalDotColor = new Color(0.973f, 0.443f, 0.443f, 1f); // #F87171
     public static readonly Color StatusStoppedDotColor = new Color(0.973f, 0.443f, 0.443f, 0.90f);
     public static readonly Color StatusPlayingTextColor = new Color(0.92f, 0.96f, 0.99f, 0.98f);
     public static readonly Color StatusWaitingTextColor = new Color(0.72f, 0.78f, 0.86f, 0.88f);
@@ -44,6 +50,7 @@ public static class SpatialUiStyle
 
     private static Sprite _roundedRectSprite;
     private static Sprite _roundedBorderSprite;
+    private static Sprite _sharpBorderSprite;
     private static Sprite _pillSprite;
     private static Sprite _circleSprite;
 
@@ -83,6 +90,19 @@ public static class SpatialUiStyle
             _roundedBorderSprite = CreateRoundedRectSprite(64, 16, 3, "SpatialRoundedBorder");
         }
         return _roundedBorderSprite;
+    }
+
+    /// <summary>
+    /// Returns a pure 90-degree sharp-cornered 9-sliced hollow rectangle border sprite
+    /// (zero corner radius, zero interior fill) for outward-only highlight strokes.
+    /// </summary>
+    public static Sprite GetSharpBorderSprite()
+    {
+        if (_sharpBorderSprite == null)
+        {
+            _sharpBorderSprite = CreateSharpRectBorderSprite(16, SharpBorderThicknessPx, "SpatialSharpBorder");
+        }
+        return _sharpBorderSprite;
     }
 
     public static Sprite GetPillSprite()
@@ -147,6 +167,44 @@ public static class SpatialUiStyle
         tex.Apply(false, false);
 
         Vector4 border = new Vector4(radius, radius, radius, radius);
+        Sprite sprite = Sprite.Create(
+            tex,
+            new Rect(0f, 0f, size, size),
+            new Vector2(0.5f, 0.5f),
+            100f,
+            0u,
+            SpriteMeshType.FullRect,
+            border);
+        sprite.name = spriteName;
+        sprite.hideFlags = HideFlags.HideAndDontSave;
+        return sprite;
+    }
+
+    private static Sprite CreateSharpRectBorderSprite(int size, int borderThickness, string spriteName)
+    {
+        int thickness = Mathf.Clamp(borderThickness, 1, size / 2);
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.name = spriteName;
+        tex.wrapMode = TextureWrapMode.Clamp;
+        tex.filterMode = FilterMode.Point;
+        tex.hideFlags = HideFlags.HideAndDontSave;
+
+        Color32[] pixels = new Color32[size * size];
+        for (int y = 0; y < size; y++)
+        {
+            bool yEdge = y < thickness || y >= size - thickness;
+            for (int x = 0; x < size; x++)
+            {
+                bool xEdge = x < thickness || x >= size - thickness;
+                byte a = (xEdge || yEdge) ? (byte)255 : (byte)0;
+                pixels[y * size + x] = new Color32(255, 255, 255, a);
+            }
+        }
+
+        tex.SetPixels32(pixels);
+        tex.Apply(false, false);
+
+        Vector4 border = new Vector4(thickness, thickness, thickness, thickness);
         Sprite sprite = Sprite.Create(
             tex,
             new Rect(0f, 0f, size, size),

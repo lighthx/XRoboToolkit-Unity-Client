@@ -505,7 +505,8 @@ public static class FloatingCameraWindowFactory
     public const float GrabHandleHitHeightPx = 36f;
     public const float GrabHandlePillWidthPx = 168f;
     public const float GrabHandlePillHeightPx = 12f;
-    public const float GrabHandleOffsetBelowCardPx = 24f;
+    public const float GrabHandleOffsetBelowCardPx = 28f;
+    public const float OuterBorderThicknessPx = SpatialUiStyle.SharpBorderThicknessPx;
 
     private const float HeaderButtonsZoneWidthPx = 384f;
     private const float ScaleStep = 0.2f;
@@ -626,22 +627,22 @@ public static class FloatingCameraWindowFactory
         scaler.dynamicPixelsPerUnit = 10f;
 
         Sprite roundedSprite = SpatialUiStyle.GetRoundedRectSprite();
-        Sprite borderSprite = SpatialUiStyle.GetRoundedBorderSprite();
+        Sprite sharpBorderSprite = SpatialUiStyle.GetSharpBorderSprite();
         Sprite pillSprite = SpatialUiStyle.GetPillSprite();
         Sprite circleSprite = SpatialUiStyle.GetCircleSprite();
 
-        // Outer translucent deep-space charcoal card frame.
+        // Outer sharp-cornered (0 radius, 0 mask, 0 crop) charcoal card frame.
         GameObject frameObj = CreateUiObject("Frame", canvasObj.transform);
         StretchFill(frameObj.GetComponent<RectTransform>());
         Image frameBg = frameObj.AddComponent<Image>();
-        frameBg.sprite = roundedSprite;
-        frameBg.type = Image.Type.Sliced;
+        frameBg.sprite = null;
+        frameBg.type = Image.Type.Simple;
         frameBg.color = SpatialUiStyle.CardBackgroundColor;
         frameBg.raycastTarget = true;
         FloatingWindowPointerDragger frameDragger = AttachDragger(frameObj, root.transform, grab, visualState);
         AttachHoverRelay(frameObj, visualState);
 
-        // Top header bar.
+        // Top header bar strictly outside the video rectangle (0 overlap, sharp corners).
         GameObject headerObj = CreateUiObject("Header", frameObj.transform);
         RectTransform headerRect = headerObj.GetComponent<RectTransform>();
         headerRect.anchorMin = new Vector2(0f, 1f);
@@ -650,8 +651,8 @@ public static class FloatingCameraWindowFactory
         headerRect.anchoredPosition = Vector2.zero;
         headerRect.sizeDelta = new Vector2(0f, HeaderHeightPx);
         Image headerBg = headerObj.AddComponent<Image>();
-        headerBg.sprite = roundedSprite;
-        headerBg.type = Image.Type.Sliced;
+        headerBg.sprite = null;
+        headerBg.type = Image.Type.Simple;
         headerBg.color = SpatialUiStyle.HeaderBackgroundColor;
         headerBg.raycastTarget = true;
         FloatingWindowPointerDragger headerDragger = AttachDragger(headerObj, root.transform, grab, visualState);
@@ -665,14 +666,14 @@ public static class FloatingCameraWindowFactory
             ? MultiCameraPortUtility.GetDefaultTitleForPort(config.Port)
             : config.Title.Trim();
 
-        // Camera identity color-coded pill badge (LEFT / HEAD / RIGHT).
+        // Camera identity color-coded pill badge (LEFT :12346 / HEAD :12345 / RIGHT :12347).
         GameObject badgeObj = CreateUiObject("CameraBadgePill", headerObj.transform);
         RectTransform badgeRect = badgeObj.GetComponent<RectTransform>();
         badgeRect.anchorMin = new Vector2(0f, 0.5f);
         badgeRect.anchorMax = new Vector2(0f, 0.5f);
         badgeRect.pivot = new Vector2(0f, 0.5f);
-        badgeRect.anchoredPosition = new Vector2(14f, 0f);
-        badgeRect.sizeDelta = new Vector2(106f, 36f);
+        badgeRect.anchoredPosition = new Vector2(12f, 0f);
+        badgeRect.sizeDelta = new Vector2(158f, 36f);
         Image badgeBg = badgeObj.AddComponent<Image>();
         badgeBg.sprite = pillSprite;
         badgeBg.type = Image.Type.Sliced;
@@ -699,20 +700,21 @@ public static class FloatingCameraWindowFactory
         badgeTextRect.offsetMax = new Vector2(-8f, 0f);
         Text badgeText = badgeTextObj.AddComponent<Text>();
         badgeText.font = font;
-        badgeText.fontSize = 20;
+        badgeText.fontSize = 18;
         badgeText.fontStyle = FontStyle.Bold;
         badgeText.color = Color.Lerp(accentColor, Color.white, 0.35f);
         badgeText.alignment = TextAnchor.MiddleLeft;
+        badgeText.horizontalOverflow = HorizontalWrapMode.Overflow;
         badgeText.raycastTarget = false;
-        badgeText.text = badgeTitle;
+        badgeText.text = $"{badgeTitle} :{config.Port}";
 
-        // Compact status indicator dot (green when playing, muted when waiting).
+        // Compact status indicator dot (green when playing, muted when waiting, red on no signal).
         GameObject statusDotObj = CreateUiObject("StatusDot", headerObj.transform);
         RectTransform statusDotRect = statusDotObj.GetComponent<RectTransform>();
         statusDotRect.anchorMin = new Vector2(0f, 0.5f);
         statusDotRect.anchorMax = new Vector2(0f, 0.5f);
         statusDotRect.pivot = new Vector2(0f, 0.5f);
-        statusDotRect.anchoredPosition = new Vector2(130f, 0f);
+        statusDotRect.anchoredPosition = new Vector2(180f, 0f);
         statusDotRect.sizeDelta = new Vector2(10f, 10f);
         Image statusDot = statusDotObj.AddComponent<Image>();
         statusDot.sprite = circleSprite;
@@ -724,11 +726,11 @@ public static class FloatingCameraWindowFactory
         RectTransform titleRect = titleObj.GetComponent<RectTransform>();
         titleRect.anchorMin = new Vector2(0f, 0f);
         titleRect.anchorMax = new Vector2(1f, 1f);
-        titleRect.offsetMin = new Vector2(148f, 4f);
+        titleRect.offsetMin = new Vector2(198f, 4f);
         titleRect.offsetMax = new Vector2(-HeaderButtonsZoneWidthPx, -4f);
         Text statusText = titleObj.AddComponent<Text>();
         statusText.font = font;
-        statusText.fontSize = 22;
+        statusText.fontSize = 20;
         statusText.fontStyle = FontStyle.Normal;
         statusText.color = SpatialUiStyle.StatusWaitingTextColor;
         statusText.alignment = TextAnchor.MiddleLeft;
@@ -737,25 +739,70 @@ public static class FloatingCameraWindowFactory
         statusText.raycastTarget = false;
         statusText.text = RemoteCameraWindow.FormatStatusText(config.Title, config.Port, "Waiting");
 
-        // Clean unobstructed video RawImage area.
-        GameObject videoObj = CreateUiObject("VideoImage", frameObj.transform);
-        RectTransform videoRect = videoObj.GetComponent<RectTransform>();
-        videoRect.anchorMin = new Vector2(0f, 0f);
-        videoRect.anchorMax = new Vector2(1f, 1f);
-        videoRect.offsetMin = new Vector2(WindowPaddingPx, WindowPaddingPx);
-        videoRect.offsetMax = new Vector2(-WindowPaddingPx, -(HeaderHeightPx + WindowPaddingPx));
+        // Opaque sharp-cornered video viewport strictly below Header (0 overlap, 0 mask, 0 crop).
+        GameObject videoViewportObj = CreateUiObject("VideoViewport", frameObj.transform);
+        RectTransform videoViewportRect = videoViewportObj.GetComponent<RectTransform>();
+        videoViewportRect.anchorMin = new Vector2(0f, 0f);
+        videoViewportRect.anchorMax = new Vector2(1f, 1f);
+        videoViewportRect.offsetMin = new Vector2(WindowPaddingPx, WindowPaddingPx);
+        videoViewportRect.offsetMax = new Vector2(-WindowPaddingPx, -(HeaderHeightPx + WindowPaddingPx));
+        Image videoViewportBg = videoViewportObj.AddComponent<Image>();
+        videoViewportBg.sprite = null;
+        videoViewportBg.type = Image.Type.Simple;
+        videoViewportBg.color = SpatialUiStyle.VideoViewportBackgroundColor;
+        videoViewportBg.raycastTarget = true;
+        FloatingWindowPointerDragger viewportDragger = AttachDragger(videoViewportObj, root.transform, grab, visualState);
+        AttachHoverRelay(videoViewportObj, visualState);
+
+        // 100% opaque, unobstructed, aspect-fit RawImage inside VideoViewport.
+        GameObject videoObj = CreateUiObject("VideoImage", videoViewportObj.transform);
+        StretchFill(videoObj.GetComponent<RectTransform>());
         RawImage rawImage = videoObj.AddComponent<RawImage>();
         rawImage.color = Color.white;
+        rawImage.material = null;
+        rawImage.uvRect = new Rect(0f, 0f, 1f, 1f);
         rawImage.raycastTarget = true;
+        rawImage.enabled = false;
+        AspectRatioFitter aspectRatioFitter = videoObj.AddComponent<AspectRatioFitter>();
+        aspectRatioFitter.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
+        aspectRatioFitter.aspectRatio = config.Width > 0 && config.Height > 0
+            ? (float)config.Width / config.Height
+            : VideoWidthPx / VideoHeightPx;
         FloatingWindowPointerDragger videoDragger = AttachDragger(videoObj, root.transform, grab, visualState);
         AttachHoverRelay(videoObj, visualState);
 
-        // Dynamic rounded border overlay around the card (non-raycastable).
+        // Opaque No-Signal placeholder shown when waiting or after stream timeout/disconnect
+        // so operators are never misled by a frozen stale frame.
+        GameObject noSignalObj = CreateUiObject("NoSignalOverlay", videoViewportObj.transform);
+        StretchFill(noSignalObj.GetComponent<RectTransform>());
+        Image noSignalBg = noSignalObj.AddComponent<Image>();
+        noSignalBg.sprite = null;
+        noSignalBg.type = Image.Type.Simple;
+        noSignalBg.color = SpatialUiStyle.NoSignalBackgroundColor;
+        noSignalBg.raycastTarget = false;
+
+        GameObject noSignalTextObj = CreateUiObject("NoSignalText", noSignalObj.transform);
+        StretchFill(noSignalTextObj.GetComponent<RectTransform>());
+        Text noSignalText = noSignalTextObj.AddComponent<Text>();
+        noSignalText.font = font;
+        noSignalText.fontSize = 28;
+        noSignalText.fontStyle = FontStyle.Bold;
+        noSignalText.color = SpatialUiStyle.NoSignalTextColor;
+        noSignalText.alignment = TextAnchor.MiddleCenter;
+        noSignalText.raycastTarget = false;
+        noSignalText.text = RemoteCameraWindow.FormatNoSignalOverlayText(config.Port, "WAITING");
+
+        // Strictly outward-only sharp rectangular highlight border (never encroaches inward on video pixels).
         GameObject borderObj = CreateUiObject("BorderOverlay", canvasObj.transform);
-        StretchFill(borderObj.GetComponent<RectTransform>());
+        RectTransform borderRect = borderObj.GetComponent<RectTransform>();
+        borderRect.anchorMin = Vector2.zero;
+        borderRect.anchorMax = Vector2.one;
+        borderRect.offsetMin = new Vector2(-OuterBorderThicknessPx, -OuterBorderThicknessPx);
+        borderRect.offsetMax = new Vector2(OuterBorderThicknessPx, OuterBorderThicknessPx);
         Image borderImg = borderObj.AddComponent<Image>();
-        borderImg.sprite = borderSprite;
+        borderImg.sprite = sharpBorderSprite;
         borderImg.type = Image.Type.Sliced;
+        borderImg.fillCenter = false;
         borderImg.color = SpatialUiStyle.BorderIdleColor;
         borderImg.raycastTarget = false;
         visualState.BorderImage = borderImg;
@@ -793,13 +840,19 @@ public static class FloatingCameraWindowFactory
         // snaps FollowHead windows to Camera.main on AddComponent.
         RemoteCameraWindow window = root.AddComponent<RemoteCameraWindow>();
         window.RemoteCameraImage = rawImage;
+        window.VideoAspectRatioFitter = aspectRatioFitter;
+        window.VideoViewportRect = videoViewportRect;
+        window.NoSignalOverlay = noSignalObj;
+        window.NoSignalLabel = noSignalText;
         window.StatusLabel = statusText;
         window.StatusDotImage = statusDot;
         window.ConfigureFloating(config.StreamId, config.Title, config.Port);
+        window.ApplyVideoAspectRatio(config.Width, config.Height);
         window.NotifyLegacyPcCamera = config.NotifyLegacyPcCamera;
 
         frameDragger.Window = window;
         headerDragger.Window = window;
+        viewportDragger.Window = window;
         videoDragger.Window = window;
         handleDragger.Window = window;
 
