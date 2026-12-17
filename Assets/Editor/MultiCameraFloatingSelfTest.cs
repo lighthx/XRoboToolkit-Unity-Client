@@ -14,9 +14,11 @@ public static class MultiCameraFloatingSelfTest
     {
         try
         {
+            AssertDefaultPortsAndLabels();
             AssertPortParsing();
             AssertPortAllocation();
             AssertSpawnPoseArc();
+            AssertStatusLabelFormatting();
             AssertMultiInstanceDecoderLifecycle();
             AssertFloatingWindowFactory();
             Debug.Log("MULTI_CAMERA_FLOATING_SELF_TEST=PASS");
@@ -25,6 +27,56 @@ public static class MultiCameraFloatingSelfTest
         {
             throw new BuildFailedException(
                 $"Multi-camera floating self-test failed: {exception}");
+        }
+    }
+
+    private static void AssertDefaultPortsAndLabels()
+    {
+        List<int> defaults = MultiCameraPortUtility.ParsePorts(MultiCameraPortUtility.DefaultPortsCsv);
+        if (defaults.Count != 3 ||
+            defaults[0] != MultiCameraPortUtility.LeftCameraPort ||
+            defaults[1] != MultiCameraPortUtility.HeadCameraPort ||
+            defaults[2] != MultiCameraPortUtility.RightCameraPort)
+        {
+            throw new InvalidOperationException(
+                $"Expected default ports [12346,12345,12347] (LEFT,HEAD,RIGHT), got [{string.Join(",", defaults)}]");
+        }
+
+        string leftTitle = MultiCameraPortUtility.GetDefaultTitleForPort(12346);
+        string headTitle = MultiCameraPortUtility.GetDefaultTitleForPort(12345);
+        string rightTitle = MultiCameraPortUtility.GetDefaultTitleForPort(12347);
+        if (leftTitle != "LEFT" || headTitle != "HEAD" || rightTitle != "RIGHT")
+        {
+            throw new InvalidOperationException(
+                $"Unexpected default titles: 12346={leftTitle}, 12345={headTitle}, 12347={rightTitle}");
+        }
+
+        if (MultiCameraPortUtility.ResolveSlotIndex(12346, 99) != 0 ||
+            MultiCameraPortUtility.ResolveSlotIndex(12345, 99) != 1 ||
+            MultiCameraPortUtility.ResolveSlotIndex(12347, 99) != 2)
+        {
+            throw new InvalidOperationException("Canonical Left/Center/Right slot indices are wrong");
+        }
+    }
+
+    private static void AssertStatusLabelFormatting()
+    {
+        string waitingHead = RemoteCameraWindow.FormatStatusText("HEAD", 12345, "Waiting");
+        if (waitingHead != "HEAD :12345  [Waiting]")
+        {
+            throw new InvalidOperationException($"Unexpected waiting label: {waitingHead}");
+        }
+
+        string playingLeft = RemoteCameraWindow.FormatStatusText("LEFT", 12346, "29.5 fps");
+        if (playingLeft != "LEFT :12346  [29.5 fps]")
+        {
+            throw new InvalidOperationException($"Unexpected playing label: {playingLeft}");
+        }
+
+        string playingRight = RemoteCameraWindow.FormatStatusText("RIGHT", 12347, "Playing");
+        if (playingRight != "RIGHT :12347  [Playing]")
+        {
+            throw new InvalidOperationException($"Unexpected playing label: {playingRight}");
         }
     }
 
@@ -56,17 +108,21 @@ public static class MultiCameraFloatingSelfTest
 
     private static void AssertSpawnPoseArc()
     {
+        int leftSlot = MultiCameraPortUtility.ResolveSlotIndex(12346, 0);
+        int centerSlot = MultiCameraPortUtility.ResolveSlotIndex(12345, 1);
+        int rightSlot = MultiCameraPortUtility.ResolveSlotIndex(12347, 2);
+
         MultiCameraPortUtility.ComputeSpawnPose(
-            0, 3, Vector3.zero, Quaternion.identity, out Vector3 leftPos, out _);
+            leftSlot, 3, Vector3.zero, Quaternion.identity, out Vector3 leftPos, out _);
         MultiCameraPortUtility.ComputeSpawnPose(
-            1, 3, Vector3.zero, Quaternion.identity, out Vector3 centerPos, out _);
+            centerSlot, 3, Vector3.zero, Quaternion.identity, out Vector3 centerPos, out _);
         MultiCameraPortUtility.ComputeSpawnPose(
-            2, 3, Vector3.zero, Quaternion.identity, out Vector3 rightPos, out _);
+            rightSlot, 3, Vector3.zero, Quaternion.identity, out Vector3 rightPos, out _);
 
         if (!(leftPos.x < centerPos.x && centerPos.x < rightPos.x))
         {
             throw new InvalidOperationException(
-                $"Expected left < center < right X placement, got {leftPos.x}, {centerPos.x}, {rightPos.x}");
+                $"Expected LEFT(12346) < HEAD(12345) < RIGHT(12347) X placement, got {leftPos.x}, {centerPos.x}, {rightPos.x}");
         }
         if (centerPos.z <= 1.0f)
         {
@@ -102,7 +158,7 @@ public static class MultiCameraFloatingSelfTest
 
     private static void AssertFloatingWindowFactory()
     {
-        MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(12346, "Test Cam");
+        MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(12346);
         Vector3 expectedPos = new Vector3(0.4f, 1.5f, 1.35f);
         RemoteCameraWindow window = FloatingCameraWindowFactory.Create(
             config,
@@ -114,6 +170,23 @@ public static class MultiCameraFloatingSelfTest
             if (window == null || !window.IsFloatingWindow || window.FollowHead)
             {
                 throw new InvalidOperationException("Floating window flags not configured");
+            }
+            if (window.StatusLabel == null || window.StatusLabel.text != "LEFT :12346  [Waiting]")
+            {
+                throw new InvalidOperationException(
+                    $"Expected initial status label 'LEFT :12346  [Waiting]', got '{window.StatusLabel?.text}'");
+            }
+            window.RefreshStatusLabel("30.0 fps");
+            if (window.StatusLabel.text != "LEFT :12346  [30.0 fps]")
+            {
+                throw new InvalidOperationException(
+                    $"Expected playing status label 'LEFT :12346  [30.0 fps]', got '{window.StatusLabel.text}'");
+            }
+            window.RefreshStatusLabel("Waiting");
+            if (window.StatusLabel.text != "LEFT :12346  [Waiting]")
+            {
+                throw new InvalidOperationException(
+                    $"Expected restored waiting label 'LEFT :12346  [Waiting]', got '{window.StatusLabel.text}'");
             }
             if (Vector3.Distance(window.transform.position, expectedPos) > 0.001f)
             {

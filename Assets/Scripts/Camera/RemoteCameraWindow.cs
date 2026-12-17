@@ -77,14 +77,22 @@ public class RemoteCameraWindow : MonoBehaviour
         }
     }
 
-    public void ConfigureFloating(string streamId, string title)
+    public void ConfigureFloating(string streamId, string title, int port = 0)
     {
         IsFloatingWindow = true;
         FollowHead = false;
         NotifyLegacyPcCamera = false;
-        _streamId = string.IsNullOrWhiteSpace(streamId) ? $"cam_{GetInstanceID()}" : streamId;
-        _windowTitle = string.IsNullOrWhiteSpace(title) ? _streamId : title;
-        RefreshStatusLabel("Waiting...");
+        if (port > 0)
+        {
+            _port = port;
+        }
+        _streamId = string.IsNullOrWhiteSpace(streamId)
+            ? (_port > 0 ? $"cam_{_port}" : $"cam_{GetInstanceID()}")
+            : streamId;
+        _windowTitle = string.IsNullOrWhiteSpace(title)
+            ? (_port > 0 ? MultiCameraPortUtility.GetDefaultTitleForPort(_port) : _streamId)
+            : title.Trim();
+        RefreshStatusLabel("Waiting");
     }
 
     public void StartListen(int width, int height, int fps, int bitrate, int port)
@@ -106,10 +114,10 @@ public class RemoteCameraWindow : MonoBehaviour
         }
         if (string.IsNullOrWhiteSpace(_windowTitle))
         {
-            _windowTitle = $"Camera :{port}";
+            _windowTitle = MultiCameraPortUtility.GetDefaultTitleForPort(port);
         }
         ResetPerformanceWindow();
-        RefreshStatusLabel($"Listening :{port}");
+        RefreshStatusLabel("Waiting");
 
         _listenCoroutine = StartCoroutine(OnStartListen(port));
     }
@@ -270,7 +278,7 @@ public class RemoteCameraWindow : MonoBehaviour
                 if (!_isPlaying)
                 {
                     _isPlaying = true;
-                    RefreshStatusLabel($":{_port}  Playing");
+                    RefreshStatusLabel("Playing");
                     CrashProbe.Breadcrumb(
                         "remote_video.playing",
                         $"stream={_streamId} port={_port} has_texture={HasBoundTexture()}");
@@ -318,8 +326,8 @@ public class RemoteCameraWindow : MonoBehaviour
                 $"frame_max_ms={_frameDeltaMaxMs:F1}");
             RefreshStatusLabel(
                 playingNow
-                    ? $":{_port}  {_lastMeasuredFps:F1} fps"
-                    : $"Waiting :{_port}");
+                    ? $"{_lastMeasuredFps:F1} fps"
+                    : "Waiting");
             ResetPerformanceWindow();
         }
     }
@@ -329,11 +337,32 @@ public class RemoteCameraWindow : MonoBehaviour
         return _texture != null && RemoteCameraImage != null && RemoteCameraImage.texture == _texture;
     }
 
-    private void RefreshStatusLabel(string status)
+    public static string FormatStatusText(string windowTitle, int port, string status)
+    {
+        string resolvedTitle = string.IsNullOrWhiteSpace(windowTitle)
+            ? (port > 0 ? MultiCameraPortUtility.GetDefaultTitleForPort(port) : "CAM")
+            : windowTitle.Trim();
+
+        string header = resolvedTitle;
+        if (port > 0)
+        {
+            string portToken = $":{port}";
+            if (resolvedTitle.IndexOf(portToken, StringComparison.Ordinal) < 0)
+            {
+                header = $"{resolvedTitle} {portToken}";
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(status)
+            ? header
+            : $"{header}  [{status}]";
+    }
+
+    public void RefreshStatusLabel(string status)
     {
         if (StatusLabel != null)
         {
-            StatusLabel.text = $"{_windowTitle}  [{status}]";
+            StatusLabel.text = FormatStatusText(_windowTitle, _port, status);
         }
     }
 

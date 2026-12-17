@@ -262,8 +262,8 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
         SuspendLegacyFullScreenRenderersIfNeeded();
 
-        int slotIndex = _windowOrder.Count;
-        int totalSlots = Mathf.Max(slotIndex + 1, 3);
+        int slotIndex = MultiCameraPortUtility.ResolveSlotIndex(config.Port, _windowOrder.Count);
+        int totalSlots = Mathf.Max(slotIndex + 1, Mathf.Max(_windowOrder.Count + 1, 3));
         GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
         MultiCameraPortUtility.ComputeSpawnPose(
             slotIndex,
@@ -371,7 +371,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
             MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(
                 port,
-                $"Cam {i + 1} (:{port})",
+                MultiCameraPortUtility.GetDefaultTitleForPort(port),
                 width,
                 height,
                 fps,
@@ -379,9 +379,11 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             RemoteCameraWindow window = OpenWindow(config);
             if (window != null)
             {
+                int slotIndex = MultiCameraPortUtility.ResolveSlotIndex(port, i);
+                int totalSlots = Mathf.Max(slotIndex + 1, Mathf.Max(ports.Count, 3));
                 MultiCameraPortUtility.ComputeSpawnPose(
-                    i,
-                    ports.Count,
+                    slotIndex,
+                    totalSlots,
                     viewerPos,
                     viewerRot,
                     out Vector3 pos,
@@ -432,16 +434,18 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             return;
         }
 
-        int slot = _windowOrder.IndexOf(window.Port);
-        if (slot < 0)
+        int fallbackSlot = _windowOrder.IndexOf(window.Port);
+        if (fallbackSlot < 0)
         {
-            slot = 0;
+            fallbackSlot = 0;
         }
+        int slot = MultiCameraPortUtility.ResolveSlotIndex(window.Port, fallbackSlot);
+        int totalSlots = Mathf.Max(slot + 1, Mathf.Max(_windowOrder.Count, 3));
 
         GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
         MultiCameraPortUtility.ComputeSpawnPose(
             slot,
-            Mathf.Max(1, _windowOrder.Count),
+            totalSlots,
             viewerPos,
             viewerRot,
             out Vector3 pos,
@@ -454,14 +458,24 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
     public void RecenterAllWindows()
     {
         GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
-        int count = Mathf.Max(1, _windowOrder.Count);
+        int maxSlot = 0;
+        for (int i = 0; i < _windowOrder.Count; i++)
+        {
+            int slot = MultiCameraPortUtility.ResolveSlotIndex(_windowOrder[i], i);
+            if (slot > maxSlot)
+            {
+                maxSlot = slot;
+            }
+        }
+        int count = Mathf.Max(maxSlot + 1, Mathf.Max(_windowOrder.Count, 3));
         for (int i = 0; i < _windowOrder.Count; i++)
         {
             int port = _windowOrder[i];
             if (_windowsByPort.TryGetValue(port, out RemoteCameraWindow window) && window != null)
             {
+                int slot = MultiCameraPortUtility.ResolveSlotIndex(port, i);
                 MultiCameraPortUtility.ComputeSpawnPose(
-                    i,
+                    slot,
                     count,
                     viewerPos,
                     viewerRot,
@@ -752,12 +766,12 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         barDragger.GrabInteractable = grab;
         barDragger.OnDragStarted += MarkUserMovedWindow;
 
-        CreateBarButton(canvasObj.transform, font, "+ :12345", new Vector2(-300f, -26f), new Vector2(118f, 52f),
-            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12345, "Cam 1 (:12345)"));
-        CreateBarButton(canvasObj.transform, font, "+ :12346", new Vector2(-174f, -26f), new Vector2(118f, 52f),
-            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12346, "Cam 2 (:12346)"));
-        CreateBarButton(canvasObj.transform, font, "+ :12347", new Vector2(-48f, -26f), new Vector2(118f, 52f),
-            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12347, "Cam 3 (:12347)"));
+        CreateBarButton(canvasObj.transform, font, "+ LEFT", new Vector2(-300f, -26f), new Vector2(118f, 52f),
+            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(MultiCameraPortUtility.LeftCameraPort));
+        CreateBarButton(canvasObj.transform, font, "+ HEAD", new Vector2(-174f, -26f), new Vector2(118f, 52f),
+            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(MultiCameraPortUtility.HeadCameraPort));
+        CreateBarButton(canvasObj.transform, font, "+ RIGHT", new Vector2(-48f, -26f), new Vector2(118f, 52f),
+            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(MultiCameraPortUtility.RightCameraPort));
         CreateBarButton(canvasObj.transform, font, "Open 3", new Vector2(78f, -26f), new Vector2(112f, 52f),
             new Color(0.24f, 0.50f, 0.24f, 1f), () =>
             {
@@ -819,10 +833,10 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         }
 
         string portsSummary = _windowOrder.Count > 0
-            ? string.Join(", ", _windowOrder)
+            ? string.Join(", ", _windowOrder.ConvertAll(p => $"{MultiCameraPortUtility.GetDefaultTitleForPort(p)}:{p}"))
             : "none";
         _launcherStatusText.text =
-            $"Multi-Camera Floating ({_windowsByPort.Count}/{MultiCameraPortUtility.MaxConcurrentWindows})  Ports: {portsSummary}";
+            $"Multi-Camera ({_windowsByPort.Count}/{MultiCameraPortUtility.MaxConcurrentWindows})  {portsSummary}";
     }
 
     private void OnDestroy()

@@ -411,6 +411,8 @@ public static class FloatingCameraWindowFactory
         headerDragger.TargetRoot = root.transform;
         headerDragger.GrabInteractable = grab;
 
+        // Unity Android's built-in LegacyRuntime.ttf does not include CJK glyphs,
+        // so camera titles use ASCII position tags (LEFT / HEAD / RIGHT) + port.
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
         // Status / title label (non-raycastable so status text rebuilds during playback
@@ -424,12 +426,13 @@ public static class FloatingCameraWindowFactory
         Text statusText = titleObj.AddComponent<Text>();
         statusText.font = font;
         statusText.fontSize = 26;
+        statusText.fontStyle = FontStyle.Bold;
         statusText.color = Color.white;
         statusText.alignment = TextAnchor.MiddleLeft;
         statusText.horizontalOverflow = HorizontalWrapMode.Overflow;
         statusText.verticalOverflow = VerticalWrapMode.Truncate;
         statusText.raycastTarget = false;
-        statusText.text = $"{config.Title}  [Listening :{config.Port}]";
+        statusText.text = RemoteCameraWindow.FormatStatusText(config.Title, config.Port, "Waiting");
 
         // Video RawImage area (draggable with Trigger via FloatingWindowPointerDragger
         // and with Grip/Select via XRGrabInteractable).
@@ -452,7 +455,7 @@ public static class FloatingCameraWindowFactory
         RemoteCameraWindow window = root.AddComponent<RemoteCameraWindow>();
         window.RemoteCameraImage = rawImage;
         window.StatusLabel = statusText;
-        window.ConfigureFloating(config.StreamId, config.Title);
+        window.ConfigureFloating(config.StreamId, config.Title, config.Port);
         window.NotifyLegacyPcCamera = config.NotifyLegacyPcCamera;
         frameDragger.Window = window;
         headerDragger.Window = window;

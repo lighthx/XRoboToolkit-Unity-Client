@@ -36,7 +36,9 @@ public sealed class MultiCameraStreamConfig
         return new MultiCameraStreamConfig
         {
             StreamId = $"cam_{port}",
-            Title = string.IsNullOrWhiteSpace(title) ? $"Camera :{port}" : title.Trim(),
+            Title = string.IsNullOrWhiteSpace(title)
+                ? MultiCameraPortUtility.GetDefaultTitleForPort(port)
+                : title.Trim(),
             Port = port,
             Width = width > 0 ? width : DefaultWidth,
             Height = height > 0 ? height : DefaultHeight,
@@ -50,10 +52,61 @@ public sealed class MultiCameraStreamConfig
 public static class MultiCameraPortUtility
 {
     public const string PortsPreferenceKey = "MultiCamera.ConfiguredPorts";
-    public const string DefaultPortsCsv = "12345,12346,12347";
+    public const int LeftCameraPort = 12346;
+    public const int HeadCameraPort = 12345;
+    public const int RightCameraPort = 12347;
+    // Left-to-right spatial order aligned with coscene-io/eva-00#20:
+    // 12346 = left wrist (LEFT), 12345 = head main view (HEAD), 12347 = right wrist (RIGHT).
+    public const string DefaultPortsCsv = "12346,12345,12347";
     public const int MinPort = 1024;
     public const int MaxPort = 65535;
     public const int MaxConcurrentWindows = 4;
+
+    /// <summary>
+    /// Returns an ASCII-safe camera position label for the given port so Unity's
+    /// built-in LegacyRuntime.ttf renders crisply in Android/PICO headsets without
+    /// missing CJK glyphs.
+    /// </summary>
+    public static string GetDefaultTitleForPort(int port)
+    {
+        switch (port)
+        {
+            case LeftCameraPort:
+                return "LEFT";
+            case HeadCameraPort:
+                return "HEAD";
+            case RightCameraPort:
+                return "RIGHT";
+            default:
+                return "CAM";
+        }
+    }
+
+    public static bool TryGetCanonicalSlotIndex(int port, out int slotIndex)
+    {
+        switch (port)
+        {
+            case LeftCameraPort:
+                slotIndex = 0;
+                return true;
+            case HeadCameraPort:
+                slotIndex = 1;
+                return true;
+            case RightCameraPort:
+                slotIndex = 2;
+                return true;
+            default:
+                slotIndex = -1;
+                return false;
+        }
+    }
+
+    public static int ResolveSlotIndex(int port, int fallbackSlot)
+    {
+        return TryGetCanonicalSlotIndex(port, out int canonicalSlot)
+            ? canonicalSlot
+            : Mathf.Max(0, fallbackSlot);
+    }
 
     private static readonly char[] Separators = { ',', ';', ' ', '\t', '\r', '\n' };
 
