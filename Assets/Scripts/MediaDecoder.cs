@@ -73,6 +73,26 @@ public class MediaDecoder : IDisposable
         _serverStarted = true;
     }
 
+    public bool IsServerThreadAlive()
+    {
+        if (_disposed || !_serverStarted || _javaObj == null)
+        {
+            return false;
+        }
+
+        try
+        {
+            using (AndroidJavaObject thread = _javaObj.Get<AndroidJavaObject>("tcpThread"))
+            {
+                return thread != null && thread.Call<bool>("isAlive");
+            }
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
     public bool IsUpdateFrame()
     {
         if (_disposed || !_initialized || _javaObj == null)

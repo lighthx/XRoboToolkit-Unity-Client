@@ -33,6 +33,7 @@ public class RemoteCameraWindow : MonoBehaviour
     public Texture2D Texture => _texture;
 
     private bool _listening;
+    private bool _isPlaying;
     private int _port;
     private string _streamId;
     private string _windowTitle;
@@ -40,6 +41,7 @@ public class RemoteCameraWindow : MonoBehaviour
 
     private float _nextDecoderPollRealtime;
     private float _nextHealthRealtime;
+    private float _nextServerCheckRealtime;
     private int _decoderPolls;
     private int _textureUpdates;
     private int _hitchFrames;
@@ -49,9 +51,11 @@ public class RemoteCameraWindow : MonoBehaviour
     private float _lastMeasuredFps;
 
     private const float HealthIntervalSeconds = 5f;
+    private const float ServerLivenessCheckIntervalSeconds = 1.5f;
     private const float HitchThresholdMs = 25f;
 
     public bool IsListening => _listening;
+    public bool IsPlaying => _isPlaying;
     public int Port => _port;
     public string StreamId => _streamId;
     public string WindowTitle => _windowTitle;
@@ -126,6 +130,8 @@ public class RemoteCameraWindow : MonoBehaviour
 
         bool wasListening = _listening;
         _listening = false;
+        _isPlaying = false;
+        _lastMeasuredFps = 0f;
 
         if (_texture != null)
         {
@@ -261,6 +267,14 @@ public class RemoteCameraWindow : MonoBehaviour
                 _decoder.UpdateTexture();
                 GL.InvalidateState();
                 _textureUpdates++;
+                if (!_isPlaying)
+                {
+                    _isPlaying = true;
+                    RefreshStatusLabel($":{_port}  Playing");
+                    CrashProbe.Breadcrumb(
+                        "remote_video.playing",
+                        $"stream={_streamId} port={_port} has_texture={HasBoundTexture()}");
+                }
             }
             double elapsedMs =
                 (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 /
@@ -270,26 +284,49 @@ public class RemoteCameraWindow : MonoBehaviour
             _decoderPollMaxMs = System.Math.Max(_decoderPollMaxMs, elapsedMs);
         }
 
+        // com.picovr.robotassistantlib.MediaDecoder's TCP ServerSocket is single-shot:
+        // once a sender disconnects, its tcpThread exits and closes the ServerSocket.
+        // Automatically restart the TCP listener so subsequent senders can reconnect.
+        if (_listening && now >= _nextServerCheckRealtime)
+        {
+            _nextServerCheckRealtime = now + ServerLivenessCheckIntervalSeconds;
+            if (!_decoder.IsServerThreadAlive())
+            {
+                _decoder.StartServer(_port, false);
+                CrashProbe.Breadcrumb(
+                    "remote_video.server_restarted",
+                    $"stream={_streamId} port={_port}");
+            }
+        }
+
         if (now >= _nextHealthRealtime)
         {
             float windowSeconds = HealthIntervalSeconds;
             _lastMeasuredFps = _textureUpdates / windowSeconds;
+            bool playingNow = _textureUpdates > 0;
+            _isPlaying = playingNow;
             double averagePollMs = _decoderPolls > 0
                 ? _decoderPollTotalMs / _decoderPolls
                 : 0.0;
             CrashProbe.Breadcrumb(
                 "remote_video.health",
-                $"stream={_streamId} port={_port} configured={_resolutionWidth}x{_resolutionHeight}@{_videoFps} " +
+                $"stream={_streamId} port={_port} state={(playingNow ? "playing" : "waiting")} " +
+                $"has_texture={HasBoundTexture()} configured={_resolutionWidth}x{_resolutionHeight}@{_videoFps} " +
                 $"bitrate={_bitrate} texture_fps={_lastMeasuredFps:F1} " +
                 $"polls={_decoderPolls} poll_avg_ms={averagePollMs:F3} " +
                 $"poll_max_ms={_decoderPollMaxMs:F3} hitch_frames={_hitchFrames} " +
                 $"frame_max_ms={_frameDeltaMaxMs:F1}");
             RefreshStatusLabel(
-                _lastMeasuredFps > 0.1f
+                playingNow
                     ? $":{_port}  {_lastMeasuredFps:F1} fps"
                     : $"Waiting :{_port}");
             ResetPerformanceWindow();
         }
+    }
+
+    private bool HasBoundTexture()
+    {
+        return _texture != null && RemoteCameraImage != null && RemoteCameraImage.texture == _texture;
     }
 
     private void RefreshStatusLabel(string status)
@@ -305,6 +342,7 @@ public class RemoteCameraWindow : MonoBehaviour
         float now = Time.realtimeSinceStartup;
         _nextDecoderPollRealtime = now;
         _nextHealthRealtime = now + HealthIntervalSeconds;
+        _nextServerCheckRealtime = now + ServerLivenessCheckIntervalSeconds;
         _decoderPolls = 0;
         _textureUpdates = 0;
         _hitchFrames = 0;

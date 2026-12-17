@@ -15,6 +15,7 @@ Example (over USB with adb forward):
 """
 
 import argparse
+import os
 import socket
 import struct
 import subprocess
@@ -29,12 +30,13 @@ def split_annex_b_access_units(stream):
     buf = bytearray()
     pending_headers = bytearray()
     start_code = b"\x00\x00\x00\x01"
+    fd = stream.fileno()
 
     def find_start(data: bytearray, offset: int) -> int:
         return data.find(start_code, offset)
 
     while True:
-        chunk = stream.read(65536)
+        chunk = os.read(fd, 65536)
         if not chunk:
             break
         buf.extend(chunk)
@@ -99,6 +101,8 @@ def stream_camera(
         str(max(1, fps)),
         "-pix_fmt",
         "yuv420p",
+        "-flush_packets",
+        "1",
         "-f",
         "h264",
         "pipe:1",

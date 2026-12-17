@@ -3,9 +3,12 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit;
+using UnityEngine.XR.Interaction.Toolkit.Inputs.Readers;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
 using UnityEngine.XR.Interaction.Toolkit.UI;
 
 /// <summary>
@@ -56,6 +59,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
     private void Start()
     {
+        EnsureRayInteractorsCanGrab();
         EnsureFloatingRoot();
         EnsureLauncherBar();
         TryAutoOpenFromLaunchArgs();
@@ -64,6 +68,76 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             StopCoroutine(_startupRecenterCoroutine);
         }
         _startupRecenterCoroutine = StartCoroutine(RecenterAfterHeadsetPoseSettles());
+    }
+
+    /// <summary>
+    /// Ensures all scene XRRayInteractors (controllers & hands) can raycast the UI layer
+    /// and have Select input bound so XRGrabInteractable works with Grip / Hand Pinch.
+    /// In the shipped XR Origin prefab, controller/hand Ray Interactors only bound UI Press
+    /// and left Select unbound (null InputActionReference).
+    /// </summary>
+    private static void EnsureRayInteractorsCanGrab()
+    {
+        int uiLayer = LayerMask.NameToLayer("UI");
+        if (uiLayer < 0)
+        {
+            uiLayer = 5;
+        }
+        int uiBit = 1 << uiLayer;
+
+        XRRayInteractor[] interactors = FindObjectsOfType<XRRayInteractor>(true);
+        int boundCount = 0;
+        for (int i = 0; i < interactors.Length; i++)
+        {
+            XRRayInteractor interactor = interactors[i];
+            if (interactor == null)
+            {
+                continue;
+            }
+
+            if ((interactor.raycastMask.value & uiBit) == 0)
+            {
+                interactor.raycastMask = interactor.raycastMask.value | uiBit;
+            }
+
+            XRInputButtonReader selectInput = interactor.selectInput;
+            if (selectInput == null ||
+                selectInput.inputSourceMode != XRInputButtonReader.InputSourceMode.InputActionReference ||
+                selectInput.inputActionReferencePerformed != null)
+            {
+                continue;
+            }
+
+            InputActionReference uiPressRef = interactor.uiPressInput?.inputActionReferencePerformed;
+            InputActionMap actionMap = uiPressRef != null && uiPressRef.action != null
+                ? uiPressRef.action.actionMap
+                : null;
+            if (actionMap == null)
+            {
+                continue;
+            }
+
+            InputAction selectAction = actionMap.FindAction("Select");
+            InputAction selectValueAction = actionMap.FindAction("Select Value");
+            if (selectAction != null)
+            {
+                selectAction.Enable();
+                selectInput.inputActionReferencePerformed = InputActionReference.Create(selectAction);
+                if (selectValueAction != null)
+                {
+                    selectValueAction.Enable();
+                    selectInput.inputActionReferenceValue = InputActionReference.Create(selectValueAction);
+                }
+                boundCount++;
+            }
+        }
+
+        if (boundCount > 0)
+        {
+            CrashProbe.Breadcrumb(
+                "multi_camera.interactor_select_bound",
+                $"interactors={interactors.Length} bound={boundCount}");
+        }
     }
 
     private Transform EnsureFloatingRoot()
@@ -161,6 +235,11 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         if (grab != null)
         {
             grab.selectEntered.AddListener(HandleAnyWindowGrabbed);
+        }
+        FloatingWindowPointerDragger[] draggers = window.GetComponentsInChildren<FloatingWindowPointerDragger>(true);
+        for (int i = 0; i < draggers.Length; i++)
+        {
+            draggers[i].OnDragStarted += MarkUserMovedWindow;
         }
 
         _windowsByPort[config.Port] = window;
@@ -373,6 +452,11 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         _userMovedAnyWindow = true;
     }
 
+    private void MarkUserMovedWindow()
+    {
+        _userMovedAnyWindow = true;
+    }
+
     private void HandleWindowClosed(RemoteCameraWindow window)
     {
         if (window == null)
@@ -529,7 +613,14 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
         GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
 
+        int uiLayer = LayerMask.NameToLayer("UI");
+        if (uiLayer < 0)
+        {
+            uiLayer = 5;
+        }
+
         _launcherBarRoot = new GameObject("MultiCameraLauncherBar");
+        _launcherBarRoot.layer = uiLayer;
         _launcherBarRoot.transform.SetParent(EnsureFloatingRoot(), false);
         PositionLauncherBar(viewerPos, viewerRot);
 
@@ -542,6 +633,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         dragCollider.center = new Vector3(0f, 50f * LauncherCanvasScale, 0.005f);
 
         XRGrabInteractable grab = _launcherBarRoot.AddComponent<XRGrabInteractable>();
+        grab.interactionLayers = InteractionLayerMask.GetMask("Default");
         grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
         grab.trackPosition = true;
         grab.trackRotation = true;
@@ -569,6 +661,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
         Image bg = canvasObj.AddComponent<Image>();
         bg.color = new Color(0.08f, 0.11f, 0.16f, 0.90f);
+        bg.raycastTarget = false;
 
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
@@ -585,7 +678,11 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         _launcherStatusText.fontSize = 24;
         _launcherStatusText.color = Color.white;
         _launcherStatusText.alignment = TextAnchor.MiddleLeft;
-        _launcherStatusText.raycastTarget = false;
+        _launcherStatusText.raycastTarget = true;
+        FloatingWindowPointerDragger barDragger = statusObj.AddComponent<FloatingWindowPointerDragger>();
+        barDragger.TargetRoot = _launcherBarRoot.transform;
+        barDragger.GrabInteractable = grab;
+        barDragger.OnDragStarted += MarkUserMovedWindow;
 
         CreateBarButton(canvasObj.transform, font, "+ :12345", new Vector2(-300f, -26f), new Vector2(118f, 52f),
             new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12345, "Cam 1 (:12345)"));
@@ -604,6 +701,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         CreateBarButton(canvasObj.transform, font, "Close All", new Vector2(318f, -26f), new Vector2(116f, 52f),
             new Color(0.70f, 0.22f, 0.22f, 1f), CloseAllWindows);
 
+        FloatingCameraWindowFactory.SetLayerRecursively(_launcherBarRoot, uiLayer);
         UpdateLauncherStatus();
     }
 

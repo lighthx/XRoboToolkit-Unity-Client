@@ -131,6 +131,21 @@ public static class MultiCameraFloatingSelfTest
             {
                 throw new InvalidOperationException("Floating window collider/rigidbody missing");
             }
+            int uiLayer = LayerMask.NameToLayer("UI");
+            if (uiLayer >= 0 && window.gameObject.layer != uiLayer)
+            {
+                throw new InvalidOperationException(
+                    $"Floating window must be on UI layer ({uiLayer}) to match XRRayInteractor RaycastMask, got {window.gameObject.layer}");
+            }
+            if (grab.interactionLayers.value == 0 || grab.colliders.Count < 1)
+            {
+                throw new InvalidOperationException(
+                    $"Floating window XRGrabInteractable misconfigured: layers={grab.interactionLayers.value}, colliders={grab.colliders.Count}");
+            }
+            if (window.RemoteCameraImage.GetComponent<FloatingWindowPointerDragger>() == null)
+            {
+                throw new InvalidOperationException("Floating window Trigger pointer dragger missing");
+            }
         }
         finally
         {

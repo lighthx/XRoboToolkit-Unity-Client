@@ -1,8 +1,121 @@
 using System;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.UI;
+
+/// <summary>
+/// Allows dragging a WorldSpace floating window with XR UI Press (Trigger / pinch)
+/// via TrackedDeviceGraphicRaycaster in addition to XRGrabInteractable (Grip / Select).
+/// </summary>
+public sealed class FloatingWindowPointerDragger
+    : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+{
+    private const float MinDragDistanceMeters = 0.35f;
+    private const float MaxDragDistanceMeters = 4.5f;
+
+    public Transform TargetRoot;
+    public XRGrabInteractable GrabInteractable;
+    public Action OnDragStarted;
+
+    private bool _dragging;
+    private float _dragDistance;
+    private Vector3 _positionOffset;
+
+    public void OnBeginDrag(PointerEventData eventData)
+    {
+        if (TargetRoot == null || (GrabInteractable != null && GrabInteractable.isSelected))
+        {
+            return;
+        }
+
+        if (!TryGetPointerRay(eventData, out Vector3 origin, out Vector3 direction))
+        {
+            return;
+        }
+
+        Vector3 hitPoint = eventData.pointerCurrentRaycast.worldPosition;
+        if (hitPoint == Vector3.zero)
+        {
+            hitPoint = TargetRoot.position;
+        }
+
+        _dragDistance = Mathf.Clamp(
+            Vector3.Distance(origin, hitPoint),
+            MinDragDistanceMeters,
+            MaxDragDistanceMeters);
+        Vector3 rayTarget = origin + direction * _dragDistance;
+        _positionOffset = TargetRoot.position - rayTarget;
+        _dragging = true;
+        OnDragStarted?.Invoke();
+    }
+
+    public void OnDrag(PointerEventData eventData)
+    {
+        if (!_dragging || TargetRoot == null)
+        {
+            return;
+        }
+
+        if (GrabInteractable != null && GrabInteractable.isSelected)
+        {
+            _dragging = false;
+            return;
+        }
+
+        if (!TryGetPointerRay(eventData, out Vector3 origin, out Vector3 direction))
+        {
+            return;
+        }
+
+        Vector3 targetPos = origin + direction * _dragDistance + _positionOffset;
+        TargetRoot.position = targetPos;
+
+        if (Camera.main != null)
+        {
+            Vector3 awayFromViewer = targetPos - Camera.main.transform.position;
+            awayFromViewer.y = 0f;
+            if (awayFromViewer.sqrMagnitude > 0.001f)
+            {
+                TargetRoot.rotation = Quaternion.LookRotation(awayFromViewer.normalized, Vector3.up);
+            }
+        }
+    }
+
+    public void OnEndDrag(PointerEventData eventData)
+    {
+        _dragging = false;
+    }
+
+    private static bool TryGetPointerRay(
+        PointerEventData eventData,
+        out Vector3 origin,
+        out Vector3 direction)
+    {
+        if (eventData is TrackedDeviceEventData tracked &&
+            tracked.rayPoints != null &&
+            tracked.rayPoints.Count >= 2)
+        {
+            origin = tracked.rayPoints[0];
+            Vector3 delta = tracked.rayPoints[1] - origin;
+            if (delta.sqrMagnitude < 1e-6f)
+            {
+                delta = tracked.rayPoints[tracked.rayPoints.Count - 1] - origin;
+            }
+            if (delta.sqrMagnitude > 1e-6f)
+            {
+                direction = delta.normalized;
+                return true;
+            }
+        }
+
+        origin = Vector3.zero;
+        direction = Vector3.forward;
+        return false;
+    }
+}
 
 /// <summary>
 /// Builds a self-contained, draggable 3D WorldSpace floating camera window
@@ -34,7 +147,14 @@ public static class FloatingCameraWindowFactory
             throw new ArgumentNullException(nameof(config));
         }
 
+        int uiLayer = LayerMask.NameToLayer("UI");
+        if (uiLayer < 0)
+        {
+            uiLayer = 5;
+        }
+
         GameObject root = new GameObject($"FloatingCameraWindow_{config.Port}");
+        root.layer = uiLayer;
         if (parent != null)
         {
             root.transform.SetParent(parent, false);
@@ -44,21 +164,34 @@ public static class FloatingCameraWindowFactory
         root.transform.localScale = Vector3.one;
 
         // Physics + XRGrabInteractable for 6DoF ray/hand grabbing.
+        // Place on Layer 5 (UI) because the scene's controller and hand XRRayInteractors
+        // restrict m_RaycastMask to the UI layer.
         Rigidbody rb = root.AddComponent<Rigidbody>();
         rb.useGravity = false;
         rb.isKinematic = true;
 
-        // Place the grab collider over the video display region so grabbing
-        // anywhere on the video drags the window without blocking clicks on the
-        // top header buttons.
+        // Place grab colliders over both the video display region and the left
+        // title bar region (leaving the top-right action buttons unobstructed).
         BoxCollider grabCollider = root.AddComponent<BoxCollider>();
         float videoWidthMeters = VideoWidthPx * CanvasScale;
         float videoHeightMeters = VideoHeightPx * CanvasScale;
         float headerMeters = HeaderHeightPx * CanvasScale;
+        float windowWidthMeters = WindowWidthPx * CanvasScale;
+        float windowHeightMeters = WindowHeightPx * CanvasScale;
         grabCollider.size = new Vector3(videoWidthMeters, videoHeightMeters, 0.02f);
         grabCollider.center = new Vector3(0f, -headerMeters * 0.5f, 0.005f);
 
+        BoxCollider titleGrabCollider = root.AddComponent<BoxCollider>();
+        float buttonsZoneMeters = 260f * CanvasScale;
+        float titleWidthMeters = Mathf.Max(0.1f, windowWidthMeters - buttonsZoneMeters);
+        titleGrabCollider.size = new Vector3(titleWidthMeters, headerMeters, 0.02f);
+        titleGrabCollider.center = new Vector3(
+            -buttonsZoneMeters * 0.5f,
+            (windowHeightMeters - headerMeters) * 0.5f,
+            0.005f);
+
         XRGrabInteractable grab = root.AddComponent<XRGrabInteractable>();
+        grab.interactionLayers = InteractionLayerMask.GetMask("Default");
         grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
         grab.trackPosition = true;
         grab.trackRotation = true;
@@ -66,6 +199,7 @@ public static class FloatingCameraWindowFactory
         grab.useDynamicAttach = true;
         grab.colliders.Clear();
         grab.colliders.Add(grabCollider);
+        grab.colliders.Add(titleGrabCollider);
 
         // WorldSpace Canvas child for video + header controls.
         GameObject canvasObj = new GameObject(
@@ -108,11 +242,11 @@ public static class FloatingCameraWindowFactory
         headerRect.sizeDelta = new Vector2(0f, HeaderHeightPx);
         Image headerBg = headerObj.AddComponent<Image>();
         headerBg.color = new Color(0.13f, 0.17f, 0.24f, 0.96f);
-        headerBg.raycastTarget = true;
+        headerBg.raycastTarget = false;
 
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
 
-        // Status / title label.
+        // Status / title label (draggable with Trigger via FloatingWindowPointerDragger).
         GameObject titleObj = CreateUiObject("TitleText", headerObj.transform);
         RectTransform titleRect = titleObj.GetComponent<RectTransform>();
         titleRect.anchorMin = new Vector2(0f, 0f);
@@ -126,10 +260,14 @@ public static class FloatingCameraWindowFactory
         statusText.alignment = TextAnchor.MiddleLeft;
         statusText.horizontalOverflow = HorizontalWrapMode.Overflow;
         statusText.verticalOverflow = VerticalWrapMode.Truncate;
-        statusText.raycastTarget = false;
+        statusText.raycastTarget = true;
         statusText.text = $"{config.Title}  [Listening :{config.Port}]";
+        FloatingWindowPointerDragger titleDragger = titleObj.AddComponent<FloatingWindowPointerDragger>();
+        titleDragger.TargetRoot = root.transform;
+        titleDragger.GrabInteractable = grab;
 
-        // Video RawImage area.
+        // Video RawImage area (draggable with Trigger via FloatingWindowPointerDragger
+        // and with Grip/Select via XRGrabInteractable).
         GameObject videoObj = CreateUiObject("VideoImage", frameObj.transform);
         RectTransform videoRect = videoObj.GetComponent<RectTransform>();
         videoRect.anchorMin = new Vector2(0f, 0f);
@@ -138,7 +276,10 @@ public static class FloatingCameraWindowFactory
         videoRect.offsetMax = new Vector2(-WindowPaddingPx, -(HeaderHeightPx + WindowPaddingPx));
         RawImage rawImage = videoObj.AddComponent<RawImage>();
         rawImage.color = Color.white;
-        rawImage.raycastTarget = false;
+        rawImage.raycastTarget = true;
+        FloatingWindowPointerDragger videoDragger = videoObj.AddComponent<FloatingWindowPointerDragger>();
+        videoDragger.TargetRoot = root.transform;
+        videoDragger.GrabInteractable = grab;
 
         // Wire RemoteCameraWindow component. Disable FollowHead immediately and
         // re-apply the requested world pose because RemoteCameraWindow.Awake()
@@ -193,7 +334,23 @@ public static class FloatingCameraWindowFactory
             new Color(0.75f, 0.20f, 0.20f, 1f),
             () => window.OnCloseBtn());
 
+        SetLayerRecursively(root, uiLayer);
         return window;
+    }
+
+    public static void SetLayerRecursively(GameObject root, int layer)
+    {
+        if (root == null)
+        {
+            return;
+        }
+
+        root.layer = layer;
+        Transform t = root.transform;
+        for (int i = 0; i < t.childCount; i++)
+        {
+            SetLayerRecursively(t.GetChild(i).gameObject, layer);
+        }
     }
 
     private static void AdjustWindowScale(Transform root, float delta)
