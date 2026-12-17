@@ -25,6 +25,7 @@ public sealed class FloatingWindowPointerDragger
     public XRGrabInteractable GrabInteractable;
     public RemoteCameraWindow Window;
     public Action OnDragStarted;
+    public Action OnDragEnded;
 
     private bool _dragging;
     private float _dragDistance;
@@ -32,6 +33,25 @@ public sealed class FloatingWindowPointerDragger
     private Vector3 _dragStartPosition;
     private IUIInteractor _pressedInteractor;
     private XRUIInputModule _pressedInputModule;
+
+    public bool IsDragging => _dragging;
+
+    public bool CanStartDrag()
+    {
+        if (TargetRoot == null)
+        {
+            return false;
+        }
+        if (Window != null && Window.IsLocked)
+        {
+            return false;
+        }
+        if (GrabInteractable != null && GrabInteractable.isSelected)
+        {
+            return false;
+        }
+        return true;
+    }
 
     public void OnPointerDown(PointerEventData eventData)
     {
@@ -50,6 +70,12 @@ public sealed class FloatingWindowPointerDragger
     {
         if (!_dragging || TargetRoot == null)
         {
+            return;
+        }
+
+        if (Window != null && Window.IsLocked)
+        {
+            EndDrag("locked");
             return;
         }
 
@@ -94,6 +120,12 @@ public sealed class FloatingWindowPointerDragger
             return;
         }
 
+        if (Window != null && Window.IsLocked)
+        {
+            EndDrag("locked");
+            return;
+        }
+
         if (GrabInteractable != null && GrabInteractable.isSelected)
         {
             EndDrag("grab_takeover");
@@ -125,7 +157,7 @@ public sealed class FloatingWindowPointerDragger
 
     private void BeginPointerDrag(PointerEventData eventData, string source)
     {
-        if (TargetRoot == null || (GrabInteractable != null && GrabInteractable.isSelected))
+        if (!CanStartDrag())
         {
             return;
         }
@@ -166,6 +198,7 @@ public sealed class FloatingWindowPointerDragger
         _positionOffset = TargetRoot.position - rayTarget;
         _dragStartPosition = TargetRoot.position;
         _dragging = true;
+        Window?.NotifyPointerDragState(true);
         OnDragStarted?.Invoke();
 
         string label = Window != null ? $"{Window.StreamId}(:{Window.Port},playing={Window.IsPlaying})" : TargetRoot.name;
@@ -204,6 +237,8 @@ public sealed class FloatingWindowPointerDragger
         _dragging = false;
         _pressedInteractor = null;
         _pressedInputModule = null;
+        Window?.NotifyPointerDragState(false);
+        OnDragEnded?.Invoke();
     }
 
     private static bool TryGetDeviceModelRay(
@@ -267,8 +302,194 @@ public sealed class FloatingWindowPointerDragger
 }
 
 /// <summary>
+/// Coordinates dynamic spatial visual feedback (border highlight, grab handle pill,
+/// Lock/Unlock and Pin/Follow button styling) for a floating camera window.
+/// </summary>
+public sealed class FloatingWindowVisualState : MonoBehaviour
+{
+    public RemoteCameraWindow Window;
+    public Image BorderImage;
+    public Image GrabHandlePillImage;
+    public Image LockButtonImage;
+    public Text LockButtonLabel;
+    public Image FollowButtonImage;
+    public Text FollowButtonLabel;
+
+    private int _pointerHoverCount;
+    private int _grabHoverCount;
+    private bool _isGrabbed;
+    private bool _isPointerDragging;
+
+    public bool IsHovered => _pointerHoverCount > 0 || _grabHoverCount > 0;
+    public bool IsActiveInteraction => IsHovered || _isGrabbed || _isPointerDragging;
+
+    public void Bind(RemoteCameraWindow window, XRGrabInteractable grab)
+    {
+        Window = window;
+        if (window != null)
+        {
+            window.OnLockStateChanged += HandleLockChanged;
+            window.OnFollowModeChanged += HandleFollowChanged;
+        }
+
+        if (grab != null)
+        {
+            grab.hoverEntered.AddListener(_ => SetGrabHovered(true));
+            grab.hoverExited.AddListener(_ => SetGrabHovered(false));
+            grab.selectEntered.AddListener(_ => SetGrabbed(true));
+            grab.selectExited.AddListener(_ => SetGrabbed(false));
+        }
+
+        RefreshVisuals();
+    }
+
+    public void SetPointerHovered(bool hovered)
+    {
+        _pointerHoverCount = Mathf.Max(0, _pointerHoverCount + (hovered ? 1 : -1));
+        RefreshVisuals();
+    }
+
+    public void SetGrabHovered(bool hovered)
+    {
+        _grabHoverCount = Mathf.Max(0, _grabHoverCount + (hovered ? 1 : -1));
+        RefreshVisuals();
+    }
+
+    public void SetGrabbed(bool grabbed)
+    {
+        _isGrabbed = grabbed;
+        RefreshVisuals();
+    }
+
+    public void SetPointerDragging(bool dragging)
+    {
+        _isPointerDragging = dragging;
+        RefreshVisuals();
+    }
+
+    public void RefreshVisuals()
+    {
+        bool locked = Window != null && Window.IsLocked;
+        bool following = Window != null && Window.SmoothFollowHead;
+
+        if (BorderImage != null)
+        {
+            if (locked)
+            {
+                BorderImage.color = SpatialUiStyle.BorderLockedColor;
+            }
+            else if (IsActiveInteraction)
+            {
+                BorderImage.color = SpatialUiStyle.BorderHoverColor;
+            }
+            else
+            {
+                BorderImage.color = SpatialUiStyle.BorderIdleColor;
+            }
+        }
+
+        if (GrabHandlePillImage != null)
+        {
+            if (locked)
+            {
+                GrabHandlePillImage.color = SpatialUiStyle.HandleLockedColor;
+            }
+            else if (IsActiveInteraction)
+            {
+                GrabHandlePillImage.color = SpatialUiStyle.HandleActiveColor;
+            }
+            else
+            {
+                GrabHandlePillImage.color = SpatialUiStyle.HandleIdleColor;
+            }
+        }
+
+        if (LockButtonImage != null)
+        {
+            LockButtonImage.color = locked
+                ? SpatialUiStyle.ButtonLockActiveColor
+                : SpatialUiStyle.ButtonNeutralColor;
+        }
+
+        if (LockButtonLabel != null)
+        {
+            LockButtonLabel.text = locked ? "Unlock" : "Lock";
+        }
+
+        if (FollowButtonImage != null)
+        {
+            FollowButtonImage.color = following
+                ? SpatialUiStyle.ButtonFollowActiveColor
+                : SpatialUiStyle.ButtonNeutralColor;
+        }
+
+        if (FollowButtonLabel != null)
+        {
+            FollowButtonLabel.text = following ? "Follow" : "Pin";
+        }
+    }
+
+    private void HandleLockChanged(RemoteCameraWindow _, bool __)
+    {
+        RefreshVisuals();
+    }
+
+    private void HandleFollowChanged(RemoteCameraWindow _, bool __)
+    {
+        RefreshVisuals();
+    }
+
+    private void OnDestroy()
+    {
+        if (Window != null)
+        {
+            Window.OnLockStateChanged -= HandleLockChanged;
+            Window.OnFollowModeChanged -= HandleFollowChanged;
+        }
+    }
+}
+
+/// <summary>
+/// Forwards XR UI pointer enter/exit events from draggable surfaces to FloatingWindowVisualState.
+/// </summary>
+public sealed class FloatingWindowHoverRelay : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
+{
+    public FloatingWindowVisualState VisualState;
+    private bool _isHovered;
+
+    public void OnPointerEnter(PointerEventData eventData)
+    {
+        if (_isHovered)
+        {
+            return;
+        }
+        _isHovered = true;
+        VisualState?.SetPointerHovered(true);
+    }
+
+    public void OnPointerExit(PointerEventData eventData)
+    {
+        if (!_isHovered)
+        {
+            return;
+        }
+        _isHovered = false;
+        VisualState?.SetPointerHovered(false);
+    }
+
+    private void OnDisable()
+    {
+        if (_isHovered)
+        {
+            _isHovered = false;
+            VisualState?.SetPointerHovered(false);
+        }
+    }
+}
+
+/// <summary>
 /// Builds a self-contained, draggable 3D WorldSpace floating camera window
-/// backed by XRGrabInteractable + TrackedDeviceGraphicRaycaster.
+/// backed by XRGrabInteractable + TrackedDeviceGraphicRaycaster with Modern Spatial UI styling.
 /// </summary>
 public static class FloatingCameraWindowFactory
 {
@@ -280,8 +501,13 @@ public static class FloatingCameraWindowFactory
     public const float WindowPaddingPx = 10f;
     public const float WindowHeightPx = HeaderHeightPx + VideoHeightPx + WindowPaddingPx * 2f;
 
-    private const float MinScaleMultiplier = 0.45f;
-    private const float MaxScaleMultiplier = 2.2f;
+    public const float GrabHandleHitWidthPx = 220f;
+    public const float GrabHandleHitHeightPx = 36f;
+    public const float GrabHandlePillWidthPx = 168f;
+    public const float GrabHandlePillHeightPx = 12f;
+    public const float GrabHandleOffsetBelowCardPx = 24f;
+
+    private const float HeaderButtonsZoneWidthPx = 384f;
     private const float ScaleStep = 0.2f;
 
     public static RemoteCameraWindow Create(
@@ -289,7 +515,8 @@ public static class FloatingCameraWindowFactory
         Vector3 worldPosition,
         Quaternion worldRotation,
         Action<RemoteCameraWindow> onRecenterRequested,
-        Transform parent = null)
+        Transform parent = null,
+        Action<RemoteCameraWindow> onLayoutChanged = null)
     {
         if (config == null)
         {
@@ -319,29 +546,38 @@ public static class FloatingCameraWindowFactory
         rb.useGravity = false;
         rb.isKinematic = true;
 
-        // Place grab colliders over both the video display region and the left
-        // title bar region (leaving the top-right action buttons unobstructed).
-        // Position the collider front face 2.5cm in front of the Canvas plane (z = 0)
-        // so XRRayInteractor's 3D physics raycast always hits the XRGrabInteractable
-        // before the UI Canvas (avoiding XRRayInteractor.GetValidTargets UI occlusion),
-        // while TrackedDeviceGraphicRaycaster (checkFor3DOcclusion = false) still
-        // receives all button clicks and Trigger pointer drags cleanly.
-        BoxCollider grabCollider = root.AddComponent<BoxCollider>();
+        // Place grab colliders over the video region, the left title bar region
+        // (leaving top-right action buttons unobstructed), and the bottom grab handle bar.
+        // Front face sits 2.5cm in front of the Canvas plane (z = 0) so XRRayInteractor's
+        // 3D physics raycast hits XRGrabInteractable cleanly while TrackedDeviceGraphicRaycaster
+        // (checkFor3DOcclusion = false) still receives all UI clicks and Trigger drags.
         float videoWidthMeters = VideoWidthPx * CanvasScale;
         float videoHeightMeters = VideoHeightPx * CanvasScale;
         float headerMeters = HeaderHeightPx * CanvasScale;
         float windowWidthMeters = WindowWidthPx * CanvasScale;
         float windowHeightMeters = WindowHeightPx * CanvasScale;
+
+        BoxCollider grabCollider = root.AddComponent<BoxCollider>();
         grabCollider.size = new Vector3(videoWidthMeters, videoHeightMeters, 0.03f);
         grabCollider.center = new Vector3(0f, -headerMeters * 0.5f, -0.01f);
 
         BoxCollider titleGrabCollider = root.AddComponent<BoxCollider>();
-        float buttonsZoneMeters = 260f * CanvasScale;
+        float buttonsZoneMeters = HeaderButtonsZoneWidthPx * CanvasScale;
         float titleWidthMeters = Mathf.Max(0.1f, windowWidthMeters - buttonsZoneMeters);
         titleGrabCollider.size = new Vector3(titleWidthMeters, headerMeters, 0.03f);
         titleGrabCollider.center = new Vector3(
             -buttonsZoneMeters * 0.5f,
             (windowHeightMeters - headerMeters) * 0.5f,
+            -0.01f);
+
+        BoxCollider handleGrabCollider = root.AddComponent<BoxCollider>();
+        handleGrabCollider.size = new Vector3(
+            GrabHandleHitWidthPx * CanvasScale,
+            GrabHandleHitHeightPx * CanvasScale,
+            0.03f);
+        handleGrabCollider.center = new Vector3(
+            0f,
+            -(windowHeightMeters * 0.5f + GrabHandleOffsetBelowCardPx * CanvasScale),
             -0.01f);
 
         XRGrabInteractable grab = root.AddComponent<XRGrabInteractable>();
@@ -354,8 +590,11 @@ public static class FloatingCameraWindowFactory
         grab.colliders.Clear();
         grab.colliders.Add(grabCollider);
         grab.colliders.Add(titleGrabCollider);
+        grab.colliders.Add(handleGrabCollider);
 
-        // WorldSpace Canvas child for video + header controls.
+        FloatingWindowVisualState visualState = root.AddComponent<FloatingWindowVisualState>();
+
+        // WorldSpace Canvas child for video + header controls + spatial frame.
         GameObject canvasObj = new GameObject(
             "Canvas",
             typeof(RectTransform),
@@ -386,17 +625,23 @@ public static class FloatingCameraWindowFactory
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
         scaler.dynamicPixelsPerUnit = 10f;
 
-        // Outer frame background (draggable with Trigger via FloatingWindowPointerDragger).
+        Sprite roundedSprite = SpatialUiStyle.GetRoundedRectSprite();
+        Sprite borderSprite = SpatialUiStyle.GetRoundedBorderSprite();
+        Sprite pillSprite = SpatialUiStyle.GetPillSprite();
+        Sprite circleSprite = SpatialUiStyle.GetCircleSprite();
+
+        // Outer translucent deep-space charcoal card frame.
         GameObject frameObj = CreateUiObject("Frame", canvasObj.transform);
         StretchFill(frameObj.GetComponent<RectTransform>());
         Image frameBg = frameObj.AddComponent<Image>();
-        frameBg.color = new Color(0.08f, 0.10f, 0.14f, 0.92f);
+        frameBg.sprite = roundedSprite;
+        frameBg.type = Image.Type.Sliced;
+        frameBg.color = SpatialUiStyle.CardBackgroundColor;
         frameBg.raycastTarget = true;
-        FloatingWindowPointerDragger frameDragger = frameObj.AddComponent<FloatingWindowPointerDragger>();
-        frameDragger.TargetRoot = root.transform;
-        frameDragger.GrabInteractable = grab;
+        FloatingWindowPointerDragger frameDragger = AttachDragger(frameObj, root.transform, grab, visualState);
+        AttachHoverRelay(frameObj, visualState);
 
-        // Top header bar (draggable with Trigger anywhere outside the action buttons).
+        // Top header bar.
         GameObject headerObj = CreateUiObject("Header", frameObj.transform);
         RectTransform headerRect = headerObj.GetComponent<RectTransform>();
         headerRect.anchorMin = new Vector2(0f, 1f);
@@ -405,37 +650,94 @@ public static class FloatingCameraWindowFactory
         headerRect.anchoredPosition = Vector2.zero;
         headerRect.sizeDelta = new Vector2(0f, HeaderHeightPx);
         Image headerBg = headerObj.AddComponent<Image>();
-        headerBg.color = new Color(0.13f, 0.17f, 0.24f, 0.96f);
+        headerBg.sprite = roundedSprite;
+        headerBg.type = Image.Type.Sliced;
+        headerBg.color = SpatialUiStyle.HeaderBackgroundColor;
         headerBg.raycastTarget = true;
-        FloatingWindowPointerDragger headerDragger = headerObj.AddComponent<FloatingWindowPointerDragger>();
-        headerDragger.TargetRoot = root.transform;
-        headerDragger.GrabInteractable = grab;
+        FloatingWindowPointerDragger headerDragger = AttachDragger(headerObj, root.transform, grab, visualState);
+        AttachHoverRelay(headerObj, visualState);
 
         // Unity Android's built-in LegacyRuntime.ttf does not include CJK glyphs,
-        // so camera titles use ASCII position tags (LEFT / HEAD / RIGHT) + port.
+        // so all UI badges and status labels remain crisp ASCII.
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Color accentColor = SpatialUiStyle.GetCameraAccentColor(config.Port);
+        string badgeTitle = string.IsNullOrWhiteSpace(config.Title)
+            ? MultiCameraPortUtility.GetDefaultTitleForPort(config.Port)
+            : config.Title.Trim();
 
-        // Status / title label (non-raycastable so status text rebuilds during playback
-        // never disturb raycasts; pointer events hit Header's FloatingWindowPointerDragger).
+        // Camera identity color-coded pill badge (LEFT / HEAD / RIGHT).
+        GameObject badgeObj = CreateUiObject("CameraBadgePill", headerObj.transform);
+        RectTransform badgeRect = badgeObj.GetComponent<RectTransform>();
+        badgeRect.anchorMin = new Vector2(0f, 0.5f);
+        badgeRect.anchorMax = new Vector2(0f, 0.5f);
+        badgeRect.pivot = new Vector2(0f, 0.5f);
+        badgeRect.anchoredPosition = new Vector2(14f, 0f);
+        badgeRect.sizeDelta = new Vector2(106f, 36f);
+        Image badgeBg = badgeObj.AddComponent<Image>();
+        badgeBg.sprite = pillSprite;
+        badgeBg.type = Image.Type.Sliced;
+        badgeBg.color = SpatialUiStyle.WithAlpha(accentColor, 0.22f);
+        badgeBg.raycastTarget = false;
+
+        GameObject badgeDotObj = CreateUiObject("BadgeDot", badgeObj.transform);
+        RectTransform badgeDotRect = badgeDotObj.GetComponent<RectTransform>();
+        badgeDotRect.anchorMin = new Vector2(0f, 0.5f);
+        badgeDotRect.anchorMax = new Vector2(0f, 0.5f);
+        badgeDotRect.pivot = new Vector2(0f, 0.5f);
+        badgeDotRect.anchoredPosition = new Vector2(12f, 0f);
+        badgeDotRect.sizeDelta = new Vector2(12f, 12f);
+        Image badgeDot = badgeDotObj.AddComponent<Image>();
+        badgeDot.sprite = circleSprite;
+        badgeDot.color = accentColor;
+        badgeDot.raycastTarget = false;
+
+        GameObject badgeTextObj = CreateUiObject("BadgeLabel", badgeObj.transform);
+        RectTransform badgeTextRect = badgeTextObj.GetComponent<RectTransform>();
+        badgeTextRect.anchorMin = new Vector2(0f, 0f);
+        badgeTextRect.anchorMax = new Vector2(1f, 1f);
+        badgeTextRect.offsetMin = new Vector2(30f, 0f);
+        badgeTextRect.offsetMax = new Vector2(-8f, 0f);
+        Text badgeText = badgeTextObj.AddComponent<Text>();
+        badgeText.font = font;
+        badgeText.fontSize = 20;
+        badgeText.fontStyle = FontStyle.Bold;
+        badgeText.color = Color.Lerp(accentColor, Color.white, 0.35f);
+        badgeText.alignment = TextAnchor.MiddleLeft;
+        badgeText.raycastTarget = false;
+        badgeText.text = badgeTitle;
+
+        // Compact status indicator dot (green when playing, muted when waiting).
+        GameObject statusDotObj = CreateUiObject("StatusDot", headerObj.transform);
+        RectTransform statusDotRect = statusDotObj.GetComponent<RectTransform>();
+        statusDotRect.anchorMin = new Vector2(0f, 0.5f);
+        statusDotRect.anchorMax = new Vector2(0f, 0.5f);
+        statusDotRect.pivot = new Vector2(0f, 0.5f);
+        statusDotRect.anchoredPosition = new Vector2(130f, 0f);
+        statusDotRect.sizeDelta = new Vector2(10f, 10f);
+        Image statusDot = statusDotObj.AddComponent<Image>();
+        statusDot.sprite = circleSprite;
+        statusDot.color = SpatialUiStyle.StatusWaitingDotColor;
+        statusDot.raycastTarget = false;
+
+        // Concise status label (non-raycastable so updates during playback never disturb raycasts).
         GameObject titleObj = CreateUiObject("TitleText", headerObj.transform);
         RectTransform titleRect = titleObj.GetComponent<RectTransform>();
         titleRect.anchorMin = new Vector2(0f, 0f);
         titleRect.anchorMax = new Vector2(1f, 1f);
-        titleRect.offsetMin = new Vector2(18f, 4f);
-        titleRect.offsetMax = new Vector2(-260f, -4f);
+        titleRect.offsetMin = new Vector2(148f, 4f);
+        titleRect.offsetMax = new Vector2(-HeaderButtonsZoneWidthPx, -4f);
         Text statusText = titleObj.AddComponent<Text>();
         statusText.font = font;
-        statusText.fontSize = 26;
-        statusText.fontStyle = FontStyle.Bold;
-        statusText.color = Color.white;
+        statusText.fontSize = 22;
+        statusText.fontStyle = FontStyle.Normal;
+        statusText.color = SpatialUiStyle.StatusWaitingTextColor;
         statusText.alignment = TextAnchor.MiddleLeft;
         statusText.horizontalOverflow = HorizontalWrapMode.Overflow;
         statusText.verticalOverflow = VerticalWrapMode.Truncate;
         statusText.raycastTarget = false;
         statusText.text = RemoteCameraWindow.FormatStatusText(config.Title, config.Port, "Waiting");
 
-        // Video RawImage area (draggable with Trigger via FloatingWindowPointerDragger
-        // and with Grip/Select via XRGrabInteractable).
+        // Clean unobstructed video RawImage area.
         GameObject videoObj = CreateUiObject("VideoImage", frameObj.transform);
         RectTransform videoRect = videoObj.GetComponent<RectTransform>();
         videoRect.anchorMin = new Vector2(0f, 0f);
@@ -445,9 +747,46 @@ public static class FloatingCameraWindowFactory
         RawImage rawImage = videoObj.AddComponent<RawImage>();
         rawImage.color = Color.white;
         rawImage.raycastTarget = true;
-        FloatingWindowPointerDragger videoDragger = videoObj.AddComponent<FloatingWindowPointerDragger>();
-        videoDragger.TargetRoot = root.transform;
-        videoDragger.GrabInteractable = grab;
+        FloatingWindowPointerDragger videoDragger = AttachDragger(videoObj, root.transform, grab, visualState);
+        AttachHoverRelay(videoObj, visualState);
+
+        // Dynamic rounded border overlay around the card (non-raycastable).
+        GameObject borderObj = CreateUiObject("BorderOverlay", canvasObj.transform);
+        StretchFill(borderObj.GetComponent<RectTransform>());
+        Image borderImg = borderObj.AddComponent<Image>();
+        borderImg.sprite = borderSprite;
+        borderImg.type = Image.Type.Sliced;
+        borderImg.color = SpatialUiStyle.BorderIdleColor;
+        borderImg.raycastTarget = false;
+        visualState.BorderImage = borderImg;
+
+        // Modern XR bottom grab handle pill (visionOS / PICO OS style) below the card.
+        GameObject handleBarObj = CreateUiObject("GrabHandleBar", canvasObj.transform);
+        RectTransform handleBarRect = handleBarObj.GetComponent<RectTransform>();
+        handleBarRect.anchorMin = new Vector2(0.5f, 0f);
+        handleBarRect.anchorMax = new Vector2(0.5f, 0f);
+        handleBarRect.pivot = new Vector2(0.5f, 0.5f);
+        handleBarRect.anchoredPosition = new Vector2(0f, -GrabHandleOffsetBelowCardPx);
+        handleBarRect.sizeDelta = new Vector2(GrabHandleHitWidthPx, GrabHandleHitHeightPx);
+        Image handleHitArea = handleBarObj.AddComponent<Image>();
+        handleHitArea.color = new Color(0f, 0f, 0f, 0.001f);
+        handleHitArea.raycastTarget = true;
+        FloatingWindowPointerDragger handleDragger = AttachDragger(handleBarObj, root.transform, grab, visualState);
+        AttachHoverRelay(handleBarObj, visualState);
+
+        GameObject handlePillObj = CreateUiObject("GrabHandlePill", handleBarObj.transform);
+        RectTransform handlePillRect = handlePillObj.GetComponent<RectTransform>();
+        handlePillRect.anchorMin = new Vector2(0.5f, 0.5f);
+        handlePillRect.anchorMax = new Vector2(0.5f, 0.5f);
+        handlePillRect.pivot = new Vector2(0.5f, 0.5f);
+        handlePillRect.anchoredPosition = Vector2.zero;
+        handlePillRect.sizeDelta = new Vector2(GrabHandlePillWidthPx, GrabHandlePillHeightPx);
+        Image handlePillImg = handlePillObj.AddComponent<Image>();
+        handlePillImg.sprite = pillSprite;
+        handlePillImg.type = Image.Type.Sliced;
+        handlePillImg.color = SpatialUiStyle.HandleIdleColor;
+        handlePillImg.raycastTarget = false;
+        visualState.GrabHandlePillImage = handlePillImg;
 
         // Wire RemoteCameraWindow component. Disable FollowHead immediately and
         // re-apply the requested world pose because RemoteCameraWindow.Awake()
@@ -455,58 +794,136 @@ public static class FloatingCameraWindowFactory
         RemoteCameraWindow window = root.AddComponent<RemoteCameraWindow>();
         window.RemoteCameraImage = rawImage;
         window.StatusLabel = statusText;
+        window.StatusDotImage = statusDot;
         window.ConfigureFloating(config.StreamId, config.Title, config.Port);
         window.NotifyLegacyPcCamera = config.NotifyLegacyPcCamera;
+
         frameDragger.Window = window;
         headerDragger.Window = window;
         videoDragger.Window = window;
+        handleDragger.Window = window;
+
         root.transform.position = worldPosition;
         root.transform.rotation = worldRotation;
         root.transform.localScale = Vector3.one;
 
-        // Header action buttons: [-], [+], [Reset], [X].
+        // Header action buttons: [Lock], [Pin], [-], [+], [Reset], [X].
+        Button lockBtn = CreateHeaderButton(
+            "LockBtn",
+            headerObj.transform,
+            font,
+            roundedSprite,
+            "Lock",
+            new Vector2(-302f, 0f),
+            new Vector2(74f, 40f),
+            SpatialUiStyle.ButtonNeutralColor,
+            () => window.ToggleLock(),
+            out Image lockBtnImg,
+            out Text lockBtnTxt);
+        visualState.LockButtonImage = lockBtnImg;
+        visualState.LockButtonLabel = lockBtnTxt;
+
+        Button followBtn = CreateHeaderButton(
+            "FollowBtn",
+            headerObj.transform,
+            font,
+            roundedSprite,
+            "Pin",
+            new Vector2(-222f, 0f),
+            new Vector2(74f, 40f),
+            SpatialUiStyle.ButtonNeutralColor,
+            () => window.ToggleSmoothFollow(),
+            out Image followBtnImg,
+            out Text followBtnTxt);
+        visualState.FollowButtonImage = followBtnImg;
+        visualState.FollowButtonLabel = followBtnTxt;
+
         CreateHeaderButton(
             "ScaleDownBtn",
             headerObj.transform,
             font,
+            roundedSprite,
             "-",
-            new Vector2(-204f, 0f),
-            new Vector2(52f, 44f),
-            new Color(0.24f, 0.29f, 0.38f, 1f),
-            () => AdjustWindowScale(root.transform, -ScaleStep));
+            new Vector2(-176f, 0f),
+            new Vector2(40f, 40f),
+            SpatialUiStyle.ButtonNeutralColor,
+            () =>
+            {
+                AdjustWindowScale(root.transform, -ScaleStep);
+                onLayoutChanged?.Invoke(window);
+            },
+            out _,
+            out _);
 
         CreateHeaderButton(
             "ScaleUpBtn",
             headerObj.transform,
             font,
+            roundedSprite,
             "+",
-            new Vector2(-146f, 0f),
-            new Vector2(52f, 44f),
-            new Color(0.24f, 0.29f, 0.38f, 1f),
-            () => AdjustWindowScale(root.transform, ScaleStep));
+            new Vector2(-130f, 0f),
+            new Vector2(40f, 40f),
+            SpatialUiStyle.ButtonNeutralColor,
+            () =>
+            {
+                AdjustWindowScale(root.transform, ScaleStep);
+                onLayoutChanged?.Invoke(window);
+            },
+            out _,
+            out _);
 
         CreateHeaderButton(
             "ResetPoseBtn",
             headerObj.transform,
             font,
+            roundedSprite,
             "Reset",
-            new Vector2(-82f, 0f),
-            new Vector2(68f, 44f),
-            new Color(0.22f, 0.38f, 0.56f, 1f),
-            () => onRecenterRequested?.Invoke(window));
+            new Vector2(-62f, 0f),
+            new Vector2(62f, 40f),
+            SpatialUiStyle.ButtonAccentColor,
+            () => onRecenterRequested?.Invoke(window),
+            out _,
+            out _);
 
         CreateHeaderButton(
             "CloseBtn",
             headerObj.transform,
             font,
+            roundedSprite,
             "X",
-            new Vector2(-16f, 0f),
-            new Vector2(52f, 44f),
-            new Color(0.75f, 0.20f, 0.20f, 1f),
-            () => window.OnCloseBtn());
+            new Vector2(-12f, 0f),
+            new Vector2(44f, 40f),
+            SpatialUiStyle.ButtonDangerColor,
+            () => window.OnCloseBtn(),
+            out _,
+            out _);
 
+        visualState.Bind(window, grab);
         SetLayerRecursively(root, uiLayer);
         return window;
+    }
+
+    private static FloatingWindowPointerDragger AttachDragger(
+        GameObject target,
+        Transform rootTransform,
+        XRGrabInteractable grab,
+        FloatingWindowVisualState visualState)
+    {
+        FloatingWindowPointerDragger dragger = target.AddComponent<FloatingWindowPointerDragger>();
+        dragger.TargetRoot = rootTransform;
+        dragger.GrabInteractable = grab;
+        if (visualState != null)
+        {
+            dragger.OnDragStarted += () => visualState.SetPointerDragging(true);
+            dragger.OnDragEnded += () => visualState.SetPointerDragging(false);
+        }
+        return dragger;
+    }
+
+    private static void AttachHoverRelay(GameObject target, FloatingWindowVisualState visualState)
+    {
+        FloatingWindowHoverRelay relay = target.AddComponent<FloatingWindowHoverRelay>();
+        relay.VisualState = visualState;
     }
 
     public static void SetLayerRecursively(GameObject root, int layer)
@@ -531,7 +948,10 @@ public static class FloatingCameraWindowFactory
             return;
         }
 
-        float next = Mathf.Clamp(root.localScale.x + delta, MinScaleMultiplier, MaxScaleMultiplier);
+        float next = Mathf.Clamp(
+            root.localScale.x + delta,
+            MultiCameraLayoutStore.MinScaleMultiplier,
+            MultiCameraLayoutStore.MaxScaleMultiplier);
         root.localScale = Vector3.one * next;
     }
 
@@ -554,11 +974,14 @@ public static class FloatingCameraWindowFactory
         string name,
         Transform parent,
         Font font,
+        Sprite backgroundSprite,
         string label,
         Vector2 anchoredPosition,
         Vector2 size,
         Color color,
-        Action onClick)
+        Action onClick,
+        out Image buttonImage,
+        out Text buttonText)
     {
         GameObject btnObj = CreateUiObject(name, parent);
         RectTransform rect = btnObj.GetComponent<RectTransform>();
@@ -568,12 +991,14 @@ public static class FloatingCameraWindowFactory
         rect.anchoredPosition = anchoredPosition;
         rect.sizeDelta = size;
 
-        Image image = btnObj.AddComponent<Image>();
-        image.color = color;
-        image.raycastTarget = true;
+        buttonImage = btnObj.AddComponent<Image>();
+        buttonImage.sprite = backgroundSprite;
+        buttonImage.type = Image.Type.Sliced;
+        buttonImage.color = color;
+        buttonImage.raycastTarget = true;
 
         Button button = btnObj.AddComponent<Button>();
-        button.targetGraphic = image;
+        button.targetGraphic = buttonImage;
         if (onClick != null)
         {
             button.onClick.AddListener(() => onClick.Invoke());
@@ -581,13 +1006,14 @@ public static class FloatingCameraWindowFactory
 
         GameObject textObj = CreateUiObject("Label", btnObj.transform);
         StretchFill(textObj.GetComponent<RectTransform>());
-        Text text = textObj.AddComponent<Text>();
-        text.font = font;
-        text.fontSize = 22;
-        text.color = Color.white;
-        text.alignment = TextAnchor.MiddleCenter;
-        text.text = label;
-        text.raycastTarget = false;
+        buttonText = textObj.AddComponent<Text>();
+        buttonText.font = font;
+        buttonText.fontSize = 19;
+        buttonText.fontStyle = FontStyle.Bold;
+        buttonText.color = Color.white;
+        buttonText.alignment = TextAnchor.MiddleCenter;
+        buttonText.text = label;
+        buttonText.raycastTarget = false;
 
         return button;
     }

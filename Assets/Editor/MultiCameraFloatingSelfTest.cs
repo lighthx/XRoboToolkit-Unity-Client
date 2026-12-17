@@ -4,6 +4,7 @@ using UnityEditor;
 using UnityEditor.Build;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.UI;
 
@@ -20,7 +21,11 @@ public static class MultiCameraFloatingSelfTest
             AssertSpawnPoseArc();
             AssertStatusLabelFormatting();
             AssertMultiInstanceDecoderLifecycle();
+            AssertLayoutPersistence();
             AssertFloatingWindowFactory();
+            AssertLockDisablesGrabAndDrag();
+            AssertFollowPinMode();
+            AssertResetAllClearsOffsetsAndRestoresFan();
             Debug.Log("MULTI_CAMERA_FLOATING_SELF_TEST=PASS");
         }
         catch (Exception exception)
@@ -57,26 +62,39 @@ public static class MultiCameraFloatingSelfTest
         {
             throw new InvalidOperationException("Canonical Left/Center/Right slot indices are wrong");
         }
+
+        if (!ColorsApproxEqual(SpatialUiStyle.GetCameraAccentColor(12346), SpatialUiStyle.LeftCameraColor) ||
+            !ColorsApproxEqual(SpatialUiStyle.GetCameraAccentColor(12345), SpatialUiStyle.HeadCameraColor) ||
+            !ColorsApproxEqual(SpatialUiStyle.GetCameraAccentColor(12347), SpatialUiStyle.RightCameraColor))
+        {
+            throw new InvalidOperationException("Camera identity accent colors do not match LEFT/HEAD/RIGHT mapping");
+        }
     }
 
     private static void AssertStatusLabelFormatting()
     {
         string waitingHead = RemoteCameraWindow.FormatStatusText("HEAD", 12345, "Waiting");
-        if (waitingHead != "HEAD :12345  [Waiting]")
+        if (waitingHead != "Waiting :12345")
         {
             throw new InvalidOperationException($"Unexpected waiting label: {waitingHead}");
         }
 
-        string playingLeft = RemoteCameraWindow.FormatStatusText("LEFT", 12346, "29.5 fps");
-        if (playingLeft != "LEFT :12346  [29.5 fps]")
+        string playingLeft = RemoteCameraWindow.FormatStatusText("LEFT", 12346, "14.0 fps");
+        if (playingLeft != "14.0 fps")
         {
             throw new InvalidOperationException($"Unexpected playing label: {playingLeft}");
         }
 
         string playingRight = RemoteCameraWindow.FormatStatusText("RIGHT", 12347, "Playing");
-        if (playingRight != "RIGHT :12347  [Playing]")
+        if (playingRight != "Playing")
         {
             throw new InvalidOperationException($"Unexpected playing label: {playingRight}");
+        }
+
+        string stoppedRight = RemoteCameraWindow.FormatStatusText("RIGHT", 12347, "Stopped");
+        if (stoppedRight != "Stopped :12347")
+        {
+            throw new InvalidOperationException($"Unexpected stopped label: {stoppedRight}");
         }
     }
 
@@ -156,6 +174,79 @@ public static class MultiCameraFloatingSelfTest
         }
     }
 
+    private static void AssertLayoutPersistence()
+    {
+        const int testPort = 12991;
+        MultiCameraLayoutStore.ClearLayout(testPort);
+        try
+        {
+            if (MultiCameraLayoutStore.HasSavedLayout(testPort))
+            {
+                throw new InvalidOperationException("Cleared test layout should not exist");
+            }
+
+            Vector3 viewerPos = new Vector3(1.2f, 1.6f, -0.5f);
+            Quaternion viewerRot = Quaternion.Euler(15f, 45f, -5f);
+            MultiCameraPortUtility.ComputeReferenceAnchor(
+                viewerPos,
+                viewerRot,
+                out Vector3 anchorPos,
+                out Quaternion anchorRot);
+
+            Vector3 expectedWorldPos = anchorPos + anchorRot * new Vector3(-0.45f, 0.18f, 1.42f);
+            Quaternion expectedWorldRot = anchorRot * Quaternion.Euler(4f, -22f, 0f);
+            const float expectedScale = 1.4f;
+
+            MultiCameraPortUtility.WorldToAnchorLocal(
+                expectedWorldPos,
+                expectedWorldRot,
+                anchorPos,
+                anchorRot,
+                out Vector3 localPos,
+                out Quaternion localRot);
+
+            MultiCameraLayoutStore.SaveLayout(testPort, localPos, localRot, expectedScale);
+
+            if (!MultiCameraLayoutStore.HasSavedLayout(testPort))
+            {
+                throw new InvalidOperationException("Saved layout was not recorded in PlayerPrefs");
+            }
+
+            if (!MultiCameraLayoutStore.LoadLayout(testPort, out MultiCameraWindowLayout loaded))
+            {
+                throw new InvalidOperationException("Failed to load saved layout from PlayerPrefs");
+            }
+
+            MultiCameraPortUtility.AnchorLocalToWorld(
+                loaded.LocalPosition,
+                loaded.LocalRotation,
+                anchorPos,
+                anchorRot,
+                out Vector3 restoredWorldPos,
+                out Quaternion restoredWorldRot);
+
+            if (Vector3.Distance(expectedWorldPos, restoredWorldPos) > 0.001f)
+            {
+                throw new InvalidOperationException(
+                    $"Restored position mismatch: expected {expectedWorldPos}, got {restoredWorldPos}");
+            }
+            if (Quaternion.Angle(expectedWorldRot, restoredWorldRot) > 0.1f)
+            {
+                throw new InvalidOperationException(
+                    $"Restored rotation mismatch: angle diff={Quaternion.Angle(expectedWorldRot, restoredWorldRot)}");
+            }
+            if (Mathf.Abs(loaded.Scale - expectedScale) > 0.001f)
+            {
+                throw new InvalidOperationException(
+                    $"Restored scale mismatch: expected {expectedScale}, got {loaded.Scale}");
+            }
+        }
+        finally
+        {
+            MultiCameraLayoutStore.ClearLayout(testPort);
+        }
+    }
+
     private static void AssertFloatingWindowFactory()
     {
         MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(12346);
@@ -171,22 +262,32 @@ public static class MultiCameraFloatingSelfTest
             {
                 throw new InvalidOperationException("Floating window flags not configured");
             }
-            if (window.StatusLabel == null || window.StatusLabel.text != "LEFT :12346  [Waiting]")
+            if (window.StatusLabel == null || window.StatusLabel.text != "Waiting :12346")
             {
                 throw new InvalidOperationException(
-                    $"Expected initial status label 'LEFT :12346  [Waiting]', got '{window.StatusLabel?.text}'");
+                    $"Expected initial status label 'Waiting :12346', got '{window.StatusLabel?.text}'");
             }
-            window.RefreshStatusLabel("30.0 fps");
-            if (window.StatusLabel.text != "LEFT :12346  [30.0 fps]")
+            if (window.StatusDotImage == null)
+            {
+                throw new InvalidOperationException("Floating window StatusDotImage missing");
+            }
+
+            window.RefreshStatusLabel("14.0 fps");
+            if (window.StatusLabel.text != "14.0 fps")
             {
                 throw new InvalidOperationException(
-                    $"Expected playing status label 'LEFT :12346  [30.0 fps]', got '{window.StatusLabel.text}'");
+                    $"Expected playing status label '14.0 fps', got '{window.StatusLabel.text}'");
             }
+            if (!ColorsApproxEqual(window.StatusDotImage.color, SpatialUiStyle.StatusPlayingDotColor))
+            {
+                throw new InvalidOperationException("Status dot did not switch to emerald green while playing");
+            }
+
             window.RefreshStatusLabel("Waiting");
-            if (window.StatusLabel.text != "LEFT :12346  [Waiting]")
+            if (window.StatusLabel.text != "Waiting :12346")
             {
                 throw new InvalidOperationException(
-                    $"Expected restored waiting label 'LEFT :12346  [Waiting]', got '{window.StatusLabel.text}'");
+                    $"Expected restored waiting label 'Waiting :12346', got '{window.StatusLabel.text}'");
             }
             if (Vector3.Distance(window.transform.position, expectedPos) > 0.001f)
             {
@@ -212,7 +313,7 @@ public static class MultiCameraFloatingSelfTest
                 throw new InvalidOperationException(
                     $"Floating window must be on UI layer ({uiLayer}) to match XRRayInteractor RaycastMask, got {window.gameObject.layer}");
             }
-            if (grab.interactionLayers.value == 0 || grab.colliders.Count < 1)
+            if (grab.interactionLayers.value == 0 || grab.colliders.Count < 3)
             {
                 throw new InvalidOperationException(
                     $"Floating window XRGrabInteractable misconfigured: layers={grab.interactionLayers.value}, colliders={grab.colliders.Count}");
@@ -244,6 +345,75 @@ public static class MultiCameraFloatingSelfTest
                         $"Grab collider {i} front face ({frontZ:F4}) must sit clearly in front of Canvas (z=0) so UI does not occlude XRGrabInteractable");
                 }
             }
+
+            // Modern Spatial UI structure checks.
+            Transform frame = window.transform.Find("Canvas/Frame");
+            Image frameImg = frame != null ? frame.GetComponent<Image>() : null;
+            if (frameImg == null || frameImg.sprite == null || frameImg.type != Image.Type.Sliced)
+            {
+                throw new InvalidOperationException("Card Frame must use a 9-sliced procedural rounded sprite");
+            }
+
+            Transform border = window.transform.Find("Canvas/BorderOverlay");
+            Image borderImg = border != null ? border.GetComponent<Image>() : null;
+            if (borderImg == null || borderImg.sprite == null || borderImg.raycastTarget)
+            {
+                throw new InvalidOperationException("BorderOverlay must exist with procedural rounded sprite and raycastTarget=false");
+            }
+
+            Transform badgePill = window.transform.Find("Canvas/Frame/Header/CameraBadgePill");
+            Transform badgeDot = window.transform.Find("Canvas/Frame/Header/CameraBadgePill/BadgeDot");
+            Transform badgeLabel = window.transform.Find("Canvas/Frame/Header/CameraBadgePill/BadgeLabel");
+            if (badgePill == null || badgeDot == null || badgeLabel == null)
+            {
+                throw new InvalidOperationException("CameraBadgePill / BadgeDot / BadgeLabel hierarchy missing");
+            }
+            if (!ColorsApproxEqual(badgeDot.GetComponent<Image>().color, SpatialUiStyle.LeftCameraColor))
+            {
+                throw new InvalidOperationException("LEFT camera badge dot must use cyan-blue #38BDF8");
+            }
+            if (badgeLabel.GetComponent<Text>().text != "LEFT")
+            {
+                throw new InvalidOperationException($"Expected LEFT badge label, got '{badgeLabel.GetComponent<Text>().text}'");
+            }
+
+            Transform grabHandleBar = window.transform.Find("Canvas/GrabHandleBar");
+            Transform grabHandlePill = window.transform.Find("Canvas/GrabHandleBar/GrabHandlePill");
+            if (grabHandleBar == null || grabHandlePill == null ||
+                grabHandleBar.GetComponent<FloatingWindowPointerDragger>() == null)
+            {
+                throw new InvalidOperationException("Bottom GrabHandleBar / GrabHandlePill or its dragger is missing");
+            }
+
+            string[] requiredButtons = { "LockBtn", "FollowBtn", "ScaleDownBtn", "ScaleUpBtn", "ResetPoseBtn", "CloseBtn" };
+            for (int i = 0; i < requiredButtons.Length; i++)
+            {
+                if (window.transform.Find($"Canvas/Frame/Header/{requiredButtons[i]}") == null)
+                {
+                    throw new InvalidOperationException($"Header button '{requiredButtons[i]}' missing");
+                }
+            }
+
+            FloatingWindowVisualState visualState = window.GetComponent<FloatingWindowVisualState>();
+            if (visualState == null)
+            {
+                throw new InvalidOperationException("FloatingWindowVisualState component missing");
+            }
+
+            visualState.SetPointerHovered(true);
+            if (!ColorsApproxEqual(borderImg.color, SpatialUiStyle.BorderHoverColor))
+            {
+                throw new InvalidOperationException("BorderOverlay must highlight cyan (#38BDF8) on hover");
+            }
+            if (!ColorsApproxEqual(grabHandlePill.GetComponent<Image>().color, SpatialUiStyle.HandleActiveColor))
+            {
+                throw new InvalidOperationException("GrabHandlePill must highlight cyan (#38BDF8) on hover");
+            }
+            visualState.SetPointerHovered(false);
+            if (!ColorsApproxEqual(borderImg.color, SpatialUiStyle.BorderIdleColor))
+            {
+                throw new InvalidOperationException("BorderOverlay must return to idle color when hover ends");
+            }
         }
         finally
         {
@@ -252,5 +422,213 @@ public static class MultiCameraFloatingSelfTest
                 UnityEngine.Object.DestroyImmediate(window.gameObject);
             }
         }
+    }
+
+    private static void AssertLockDisablesGrabAndDrag()
+    {
+        MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(12345);
+        RemoteCameraWindow window = FloatingCameraWindowFactory.Create(
+            config,
+            new Vector3(0f, 1.5f, 1.35f),
+            Quaternion.identity,
+            null);
+        try
+        {
+            XRGrabInteractable grab = window.GetComponent<XRGrabInteractable>();
+            FloatingWindowPointerDragger dragger = window.RemoteCameraImage.GetComponent<FloatingWindowPointerDragger>();
+            FloatingWindowVisualState visualState = window.GetComponent<FloatingWindowVisualState>();
+
+            if (window.IsLocked || !grab.enabled || !dragger.CanStartDrag())
+            {
+                throw new InvalidOperationException("New floating window should start unlocked and draggable");
+            }
+            if (visualState.LockButtonLabel.text != "Lock")
+            {
+                throw new InvalidOperationException($"Expected 'Lock' label when unlocked, got '{visualState.LockButtonLabel.text}'");
+            }
+
+            window.ToggleLock();
+            if (!window.IsLocked || grab.enabled || dragger.CanStartDrag())
+            {
+                throw new InvalidOperationException("Locking window must disable XRGrabInteractable and pointer dragging");
+            }
+            if (!ColorsApproxEqual(visualState.BorderImage.color, SpatialUiStyle.BorderLockedColor))
+            {
+                throw new InvalidOperationException("Locked window border must highlight amber (#F59E0B)");
+            }
+            if (visualState.LockButtonLabel.text != "Unlock")
+            {
+                throw new InvalidOperationException($"Expected 'Unlock' label when locked, got '{visualState.LockButtonLabel.text}'");
+            }
+
+            window.ToggleLock();
+            if (window.IsLocked || !grab.enabled || !dragger.CanStartDrag())
+            {
+                throw new InvalidOperationException("Unlocking window must re-enable XRGrabInteractable and pointer dragging");
+            }
+            if (visualState.LockButtonLabel.text != "Lock")
+            {
+                throw new InvalidOperationException($"Expected 'Lock' label after unlock, got '{visualState.LockButtonLabel.text}'");
+            }
+        }
+        finally
+        {
+            if (window != null)
+            {
+                UnityEngine.Object.DestroyImmediate(window.gameObject);
+            }
+        }
+    }
+
+    private static void AssertFollowPinMode()
+    {
+        MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(12347);
+        Vector3 startPos = new Vector3(0.5f, 1.5f, 1.35f);
+        RemoteCameraWindow window = FloatingCameraWindowFactory.Create(
+            config,
+            startPos,
+            Quaternion.identity,
+            null);
+        try
+        {
+            FloatingWindowVisualState visualState = window.GetComponent<FloatingWindowVisualState>();
+            if (window.SmoothFollowHead || visualState.FollowButtonLabel.text != "Pin")
+            {
+                throw new InvalidOperationException("Floating window should default to Pin mode");
+            }
+
+            window.ToggleSmoothFollow();
+            if (!window.SmoothFollowHead || visualState.FollowButtonLabel.text != "Follow")
+            {
+                throw new InvalidOperationException("Toggling follow must enter Follow mode and update button label");
+            }
+
+            Vector3 viewerA = new Vector3(0f, 1.5f, 0f);
+            Quaternion rotA = Quaternion.identity;
+            window.CaptureFollowOffset(viewerA, rotA);
+
+            Vector3 viewerB = new Vector3(1.0f, 1.5f, 0.5f);
+            Quaternion rotB = Quaternion.Euler(0f, 45f, 0f);
+            MultiCameraPortUtility.ComputeReferenceAnchor(viewerB, rotB, out Vector3 anchorBPos, out Quaternion anchorBRot);
+            MultiCameraPortUtility.AnchorLocalToWorld(
+                startPos - viewerA,
+                Quaternion.identity,
+                anchorBPos,
+                anchorBRot,
+                out Vector3 expectedTargetPos,
+                out Quaternion expectedTargetRot);
+
+            window.StepSmoothFollow(viewerB, rotB, 0.05f);
+            float distAfterOneStep = Vector3.Distance(window.transform.position, expectedTargetPos);
+            float initialDist = Vector3.Distance(startPos, expectedTargetPos);
+            if (!(distAfterOneStep > 0.05f && distAfterOneStep < initialDist - 0.05f))
+            {
+                throw new InvalidOperationException(
+                    $"Expected smooth interpolation on first step (initialDist={initialDist:F3}, afterStep={distAfterOneStep:F3})");
+            }
+
+            for (int i = 0; i < 40; i++)
+            {
+                window.StepSmoothFollow(viewerB, rotB, 0.05f);
+            }
+
+            if (Vector3.Distance(window.transform.position, expectedTargetPos) > 0.01f ||
+                Quaternion.Angle(window.transform.rotation, expectedTargetRot) > 0.5f)
+            {
+                throw new InvalidOperationException(
+                    $"Smooth follow failed to converge: posErr={Vector3.Distance(window.transform.position, expectedTargetPos):F3}, rotErr={Quaternion.Angle(window.transform.rotation, expectedTargetRot):F2}");
+            }
+
+            window.SetSmoothFollow(false);
+            if (window.SmoothFollowHead || visualState.FollowButtonLabel.text != "Pin")
+            {
+                throw new InvalidOperationException("Switching back to Pin must disable smooth follow");
+            }
+        }
+        finally
+        {
+            if (window != null)
+            {
+                UnityEngine.Object.DestroyImmediate(window.gameObject);
+            }
+        }
+    }
+
+    private static void AssertResetAllClearsOffsetsAndRestoresFan()
+    {
+        int[] ports =
+        {
+            MultiCameraPortUtility.LeftCameraPort,
+            MultiCameraPortUtility.HeadCameraPort,
+            MultiCameraPortUtility.RightCameraPort,
+        };
+        MultiCameraLayoutStore.ClearLayouts(ports);
+
+        GameObject managerObj = new GameObject("SelfTestMultiCameraManager");
+        MultiCameraWindowManager manager = managerObj.AddComponent<MultiCameraWindowManager>();
+        try
+        {
+            manager.SetReferenceAnchor(new Vector3(0f, 1.4f, 0f), Quaternion.identity);
+            RemoteCameraWindow left = manager.OpenWindowOnPort(MultiCameraPortUtility.LeftCameraPort);
+            RemoteCameraWindow head = manager.OpenWindowOnPort(MultiCameraPortUtility.HeadCameraPort);
+            RemoteCameraWindow right = manager.OpenWindowOnPort(MultiCameraPortUtility.RightCameraPort);
+
+            // Simulate user dragging, scaling, and toggling follow.
+            left.transform.position = new Vector3(2.5f, 2.2f, 2.0f);
+            left.transform.localScale = Vector3.one * 1.6f;
+            left.SetSmoothFollow(true);
+            manager.SaveWindowLayout(left);
+
+            head.transform.position = new Vector3(-1.5f, 1.0f, 2.4f);
+            head.transform.localScale = Vector3.one * 0.7f;
+            manager.SaveWindowLayout(head);
+
+            if (!MultiCameraLayoutStore.HasSavedLayout(MultiCameraPortUtility.LeftCameraPort) ||
+                !MultiCameraLayoutStore.HasSavedLayout(MultiCameraPortUtility.HeadCameraPort))
+            {
+                throw new InvalidOperationException("Expected saved layouts before ResetAllWindows");
+            }
+
+            manager.ResetAllWindows();
+
+            for (int i = 0; i < ports.Length; i++)
+            {
+                if (MultiCameraLayoutStore.HasSavedLayout(ports[i]))
+                {
+                    throw new InvalidOperationException($"ResetAllWindows must clear saved layout for port {ports[i]}");
+                }
+            }
+
+            if (left.SmoothFollowHead)
+            {
+                throw new InvalidOperationException("ResetAllWindows must return windows to Pin mode");
+            }
+            if (Mathf.Abs(left.transform.localScale.x - 1f) > 0.001f ||
+                Mathf.Abs(head.transform.localScale.x - 1f) > 0.001f ||
+                Mathf.Abs(right.transform.localScale.x - 1f) > 0.001f)
+            {
+                throw new InvalidOperationException("ResetAllWindows must restore unit scale on all active windows");
+            }
+            if (!(left.transform.position.x < head.transform.position.x &&
+                  head.transform.position.x < right.transform.position.x))
+            {
+                throw new InvalidOperationException(
+                    $"ResetAllWindows must restore LEFT < HEAD < RIGHT fan layout, got x=({left.transform.position.x:F2}, {head.transform.position.x:F2}, {right.transform.position.x:F2})");
+            }
+        }
+        finally
+        {
+            manager.CloseAllWindows();
+            UnityEngine.Object.DestroyImmediate(managerObj);
+            MultiCameraLayoutStore.ClearLayouts(ports);
+        }
+    }
+
+    private static bool ColorsApproxEqual(Color a, Color b, float tolerance = 0.02f)
+    {
+        return Mathf.Abs(a.r - b.r) <= tolerance &&
+               Mathf.Abs(a.g - b.g) <= tolerance &&
+               Mathf.Abs(a.b - b.b) <= tolerance &&
+               Mathf.Abs(a.a - b.a) <= tolerance;
     }
 }

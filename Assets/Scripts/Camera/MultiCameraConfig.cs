@@ -242,4 +242,212 @@ public static class MultiCameraPortUtility
         }
         rotation = Quaternion.LookRotation(lookDir.normalized, Vector3.up);
     }
+
+    /// <summary>
+    /// Extracts a horizontal yaw-only reference frame from the viewer's head pose.
+    /// Used as the stable spatial anchor for persisting and restoring floating window
+    /// poses across sessions regardless of initial head pitch/roll.
+    /// </summary>
+    public static void ComputeReferenceAnchor(
+        Vector3 viewerPosition,
+        Quaternion viewerRotation,
+        out Vector3 anchorPosition,
+        out Quaternion anchorRotation)
+    {
+        anchorPosition = viewerPosition;
+        Vector3 forward = viewerRotation * Vector3.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.0001f)
+        {
+            forward = Vector3.forward;
+        }
+        anchorRotation = Quaternion.LookRotation(forward.normalized, Vector3.up);
+    }
+
+    public static void WorldToAnchorLocal(
+        Vector3 worldPosition,
+        Quaternion worldRotation,
+        Vector3 anchorPosition,
+        Quaternion anchorRotation,
+        out Vector3 localPosition,
+        out Quaternion localRotation)
+    {
+        Quaternion invAnchor = Quaternion.Inverse(anchorRotation);
+        localPosition = invAnchor * (worldPosition - anchorPosition);
+        localRotation = invAnchor * worldRotation;
+    }
+
+    public static void AnchorLocalToWorld(
+        Vector3 localPosition,
+        Quaternion localRotation,
+        Vector3 anchorPosition,
+        Quaternion anchorRotation,
+        out Vector3 worldPosition,
+        out Quaternion worldRotation)
+    {
+        worldPosition = anchorPosition + anchorRotation * localPosition;
+        worldRotation = anchorRotation * localRotation;
+    }
+}
+
+/// <summary>
+/// Serializable per-port floating window layout stored relative to the player's
+/// initial forward reference anchor.
+/// </summary>
+[Serializable]
+public struct MultiCameraWindowLayout
+{
+    public Vector3 LocalPosition;
+    public Quaternion LocalRotation;
+    public float Scale;
+}
+
+/// <summary>
+/// Persists and restores per-port floating window position, rotation, and scale
+/// in PlayerPrefs so operators keep their preferred workspace layout across launches.
+/// </summary>
+public static class MultiCameraLayoutStore
+{
+    public const string LayoutPreferenceKeyPrefix = "MultiCamera.WindowLayout.";
+    public const float MinScaleMultiplier = 0.45f;
+    public const float MaxScaleMultiplier = 2.2f;
+
+    public static string GetPreferenceKey(int port)
+    {
+        return $"{LayoutPreferenceKeyPrefix}{port}";
+    }
+
+    public static bool HasSavedLayout(int port)
+    {
+        if (port < MultiCameraPortUtility.MinPort || port > MultiCameraPortUtility.MaxPort)
+        {
+            return false;
+        }
+        return PlayerPrefs.HasKey(GetPreferenceKey(port));
+    }
+
+    public static void SaveLayout(int port, Vector3 localPosition, Quaternion localRotation, float scale)
+    {
+        if (port < MultiCameraPortUtility.MinPort || port > MultiCameraPortUtility.MaxPort)
+        {
+            return;
+        }
+
+        float clampedScale = Mathf.Clamp(
+            float.IsNaN(scale) || float.IsInfinity(scale) || scale <= 0f ? 1f : scale,
+            MinScaleMultiplier,
+            MaxScaleMultiplier);
+
+        Quaternion safeRot = IsValidQuaternion(localRotation) ? localRotation.normalized : Quaternion.identity;
+        MultiCameraWindowLayout layout = new MultiCameraWindowLayout
+        {
+            LocalPosition = IsValidVector3(localPosition) ? localPosition : new Vector3(0f, 0f, 1.35f),
+            LocalRotation = safeRot,
+            Scale = clampedScale,
+        };
+
+        PlayerPrefs.SetString(GetPreferenceKey(port), JsonUtility.ToJson(layout));
+        PlayerPrefs.Save();
+    }
+
+    public static bool LoadLayout(int port, out MultiCameraWindowLayout layout)
+    {
+        layout = default;
+        if (port < MultiCameraPortUtility.MinPort || port > MultiCameraPortUtility.MaxPort)
+        {
+            return false;
+        }
+
+        string key = GetPreferenceKey(port);
+        if (!PlayerPrefs.HasKey(key))
+        {
+            return false;
+        }
+
+        string json = PlayerPrefs.GetString(key, string.Empty);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        try
+        {
+            MultiCameraWindowLayout parsed = JsonUtility.FromJson<MultiCameraWindowLayout>(json);
+            if (!IsValidVector3(parsed.LocalPosition) || !IsValidQuaternion(parsed.LocalRotation))
+            {
+                return false;
+            }
+
+            parsed.LocalRotation = parsed.LocalRotation.normalized;
+            parsed.Scale = Mathf.Clamp(
+                float.IsNaN(parsed.Scale) || float.IsInfinity(parsed.Scale) || parsed.Scale <= 0f ? 1f : parsed.Scale,
+                MinScaleMultiplier,
+                MaxScaleMultiplier);
+            layout = parsed;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    public static void ClearLayout(int port)
+    {
+        if (port < MultiCameraPortUtility.MinPort || port > MultiCameraPortUtility.MaxPort)
+        {
+            return;
+        }
+
+        string key = GetPreferenceKey(port);
+        if (PlayerPrefs.HasKey(key))
+        {
+            PlayerPrefs.DeleteKey(key);
+            PlayerPrefs.Save();
+        }
+    }
+
+    public static void ClearLayouts(IEnumerable<int> ports)
+    {
+        bool changed = false;
+        if (ports != null)
+        {
+            foreach (int port in ports)
+            {
+                if (port < MultiCameraPortUtility.MinPort || port > MultiCameraPortUtility.MaxPort)
+                {
+                    continue;
+                }
+
+                string key = GetPreferenceKey(port);
+                if (PlayerPrefs.HasKey(key))
+                {
+                    PlayerPrefs.DeleteKey(key);
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            PlayerPrefs.Save();
+        }
+    }
+
+    private static bool IsValidVector3(Vector3 v)
+    {
+        return !(float.IsNaN(v.x) || float.IsNaN(v.y) || float.IsNaN(v.z) ||
+                 float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z));
+    }
+
+    private static bool IsValidQuaternion(Quaternion q)
+    {
+        if (float.IsNaN(q.x) || float.IsNaN(q.y) || float.IsNaN(q.z) || float.IsNaN(q.w) ||
+            float.IsInfinity(q.x) || float.IsInfinity(q.y) || float.IsInfinity(q.z) || float.IsInfinity(q.w))
+        {
+            return false;
+        }
+        float sqrMag = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+        return sqrMag > 0.0001f;
+    }
 }

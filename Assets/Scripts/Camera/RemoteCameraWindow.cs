@@ -4,6 +4,7 @@ using UnityEngine;
 using LitJson;
 using Robot;
 using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
 /// <summary>
 /// Display window of a remote H.264 camera stream over TCP.
@@ -28,12 +29,28 @@ public class RemoteCameraWindow : MonoBehaviour
     [Tooltip("Optional status label updated with port/FPS health info.")]
     public Text StatusLabel;
 
+    [Tooltip("Optional status indicator dot colored by stream state (playing/waiting/stopped).")]
+    public Image StatusDotImage;
+
+    [Tooltip("Smooth follow interpolation speed for floating window Follow mode.")]
+    public float SmoothFollowPositionSpeed = 6f;
+
+    [Tooltip("Smooth follow rotation interpolation speed for floating window Follow mode.")]
+    public float SmoothFollowRotationSpeed = 6f;
+
     private MediaDecoder _decoder;
     private Texture2D _texture;
     public Texture2D Texture => _texture;
 
     private bool _listening;
     private bool _isPlaying;
+    private bool _isLocked;
+    private bool _smoothFollowHead;
+    private bool _hasFollowOffset;
+    private bool _isPointerDragging;
+    private Vector3 _followLocalPosition;
+    private Quaternion _followLocalRotation = Quaternion.identity;
+    private XRGrabInteractable _grabInteractable;
     private int _port;
     private string _streamId;
     private string _windowTitle;
@@ -56,12 +73,16 @@ public class RemoteCameraWindow : MonoBehaviour
 
     public bool IsListening => _listening;
     public bool IsPlaying => _isPlaying;
+    public bool IsLocked => _isLocked;
+    public bool SmoothFollowHead => _smoothFollowHead;
     public int Port => _port;
     public string StreamId => _streamId;
     public string WindowTitle => _windowTitle;
     public float LastMeasuredFps => _lastMeasuredFps;
 
     public event Action<RemoteCameraWindow> OnWindowClosed;
+    public event Action<RemoteCameraWindow, bool> OnLockStateChanged;
+    public event Action<RemoteCameraWindow, bool> OnFollowModeChanged;
 
     private int _resolutionWidth = 2160;
     private int _resolutionHeight = 2160 / 2 * 4 / 3;
@@ -82,6 +103,7 @@ public class RemoteCameraWindow : MonoBehaviour
         IsFloatingWindow = true;
         FollowHead = false;
         NotifyLegacyPcCamera = false;
+        _grabInteractable = GetComponent<XRGrabInteractable>();
         if (port > 0)
         {
             _port = port;
@@ -93,6 +115,140 @@ public class RemoteCameraWindow : MonoBehaviour
             ? (_port > 0 ? MultiCameraPortUtility.GetDefaultTitleForPort(_port) : _streamId)
             : title.Trim();
         RefreshStatusLabel("Waiting");
+    }
+
+    public void SetLocked(bool locked)
+    {
+        if (_isLocked == locked)
+        {
+            ApplyGrabLockState();
+            return;
+        }
+
+        _isLocked = locked;
+        ApplyGrabLockState();
+        CrashProbe.Breadcrumb(
+            "floating_window.lock_changed",
+            $"stream={_streamId} port={_port} locked={_isLocked}");
+        OnLockStateChanged?.Invoke(this, _isLocked);
+    }
+
+    public void ToggleLock()
+    {
+        SetLocked(!_isLocked);
+    }
+
+    public void SetSmoothFollow(bool follow)
+    {
+        if (_smoothFollowHead == follow)
+        {
+            return;
+        }
+
+        _smoothFollowHead = follow;
+        if (_smoothFollowHead)
+        {
+            if (Camera.main != null)
+            {
+                CaptureFollowOffset(Camera.main.transform.position, Camera.main.transform.rotation);
+            }
+            else
+            {
+                CaptureFollowOffset(new Vector3(0f, 1.4f, 0f), Quaternion.identity);
+            }
+        }
+        else
+        {
+            _hasFollowOffset = false;
+        }
+
+        CrashProbe.Breadcrumb(
+            "floating_window.follow_changed",
+            $"stream={_streamId} port={_port} follow={_smoothFollowHead}");
+        OnFollowModeChanged?.Invoke(this, _smoothFollowHead);
+    }
+
+    public void ToggleSmoothFollow()
+    {
+        SetSmoothFollow(!_smoothFollowHead);
+    }
+
+    public void CaptureFollowOffset(Vector3 viewerPosition, Quaternion viewerRotation)
+    {
+        MultiCameraPortUtility.ComputeReferenceAnchor(
+            viewerPosition,
+            viewerRotation,
+            out Vector3 anchorPos,
+            out Quaternion anchorRot);
+        MultiCameraPortUtility.WorldToAnchorLocal(
+            transform.position,
+            transform.rotation,
+            anchorPos,
+            anchorRot,
+            out _followLocalPosition,
+            out _followLocalRotation);
+        _hasFollowOffset = true;
+    }
+
+    public void NotifyPointerDragState(bool dragging)
+    {
+        _isPointerDragging = dragging;
+        if (!dragging && _smoothFollowHead && Camera.main != null)
+        {
+            CaptureFollowOffset(Camera.main.transform.position, Camera.main.transform.rotation);
+        }
+    }
+
+    public void NotifyGrabEnded()
+    {
+        if (_smoothFollowHead && Camera.main != null)
+        {
+            CaptureFollowOffset(Camera.main.transform.position, Camera.main.transform.rotation);
+        }
+    }
+
+    public void StepSmoothFollow(Vector3 viewerPosition, Quaternion viewerRotation, float deltaTime)
+    {
+        if (!_smoothFollowHead || deltaTime <= 0f)
+        {
+            return;
+        }
+
+        if (!_hasFollowOffset)
+        {
+            CaptureFollowOffset(viewerPosition, viewerRotation);
+            return;
+        }
+
+        MultiCameraPortUtility.ComputeReferenceAnchor(
+            viewerPosition,
+            viewerRotation,
+            out Vector3 anchorPos,
+            out Quaternion anchorRot);
+        MultiCameraPortUtility.AnchorLocalToWorld(
+            _followLocalPosition,
+            _followLocalRotation,
+            anchorPos,
+            anchorRot,
+            out Vector3 targetPos,
+            out Quaternion targetRot);
+
+        float posT = 1f - Mathf.Exp(-Mathf.Max(0.1f, SmoothFollowPositionSpeed) * deltaTime);
+        float rotT = 1f - Mathf.Exp(-Mathf.Max(0.1f, SmoothFollowRotationSpeed) * deltaTime);
+        transform.position = Vector3.Lerp(transform.position, targetPos, Mathf.Clamp01(posT));
+        transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, Mathf.Clamp01(rotT));
+    }
+
+    private void ApplyGrabLockState()
+    {
+        if (_grabInteractable == null)
+        {
+            _grabInteractable = GetComponent<XRGrabInteractable>();
+        }
+        if (_grabInteractable != null)
+        {
+            _grabInteractable.enabled = !_isLocked;
+        }
     }
 
     public void StartListen(int width, int height, int fps, int bitrate, int port)
@@ -239,10 +395,23 @@ public class RemoteCameraWindow : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (FollowHead && Camera.main != null)
+        if (!IsFloatingWindow && FollowHead && Camera.main != null)
         {
             transform.position = Camera.main.transform.position;
             transform.rotation = Camera.main.transform.rotation;
+            return;
+        }
+
+        if (IsFloatingWindow && _smoothFollowHead && Camera.main != null)
+        {
+            bool activelyDragged = _isPointerDragging || (_grabInteractable != null && _grabInteractable.isSelected);
+            if (!activelyDragged)
+            {
+                StepSmoothFollow(
+                    Camera.main.transform.position,
+                    Camera.main.transform.rotation,
+                    Time.unscaledDeltaTime);
+            }
         }
     }
 
@@ -339,30 +508,46 @@ public class RemoteCameraWindow : MonoBehaviour
 
     public static string FormatStatusText(string windowTitle, int port, string status)
     {
-        string resolvedTitle = string.IsNullOrWhiteSpace(windowTitle)
-            ? (port > 0 ? MultiCameraPortUtility.GetDefaultTitleForPort(port) : "CAM")
-            : windowTitle.Trim();
-
-        string header = resolvedTitle;
-        if (port > 0)
+        string trimmedStatus = string.IsNullOrWhiteSpace(status) ? "Waiting" : status.Trim();
+        bool isWaiting = string.Equals(trimmedStatus, "Waiting", StringComparison.OrdinalIgnoreCase);
+        bool isStopped = string.Equals(trimmedStatus, "Stopped", StringComparison.OrdinalIgnoreCase);
+        if (isWaiting || isStopped)
         {
-            string portToken = $":{port}";
-            if (resolvedTitle.IndexOf(portToken, StringComparison.Ordinal) < 0)
-            {
-                header = $"{resolvedTitle} {portToken}";
-            }
+            return port > 0 ? $"{trimmedStatus} :{port}" : trimmedStatus;
         }
 
-        return string.IsNullOrWhiteSpace(status)
-            ? header
-            : $"{header}  [{status}]";
+        return trimmedStatus;
     }
 
     public void RefreshStatusLabel(string status)
     {
+        string trimmedStatus = string.IsNullOrWhiteSpace(status) ? "Waiting" : status.Trim();
+        bool isWaiting = string.Equals(trimmedStatus, "Waiting", StringComparison.OrdinalIgnoreCase);
+        bool isStopped = string.Equals(trimmedStatus, "Stopped", StringComparison.OrdinalIgnoreCase);
+        bool isPlayingStatus = !isWaiting && !isStopped;
+
         if (StatusLabel != null)
         {
-            StatusLabel.text = FormatStatusText(_windowTitle, _port, status);
+            StatusLabel.text = FormatStatusText(_windowTitle, _port, trimmedStatus);
+            StatusLabel.color = isPlayingStatus
+                ? SpatialUiStyle.StatusPlayingTextColor
+                : SpatialUiStyle.StatusWaitingTextColor;
+        }
+
+        if (StatusDotImage != null)
+        {
+            if (isPlayingStatus)
+            {
+                StatusDotImage.color = SpatialUiStyle.StatusPlayingDotColor;
+            }
+            else if (isStopped)
+            {
+                StatusDotImage.color = SpatialUiStyle.StatusStoppedDotColor;
+            }
+            else
+            {
+                StatusDotImage.color = SpatialUiStyle.StatusWaitingDotColor;
+            }
         }
     }
 
