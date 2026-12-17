@@ -1,8 +1,10 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.UI;
 
@@ -16,6 +18,11 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 {
     public const string AutoOpenIntentExtraKey = "multi_cam_ports";
     public const string AutoOpenConfigFileName = "multi_cam_ports.txt";
+    public const string AutoOpenDefaultPreferenceKey = "MultiCamera.AutoOpenDefaultPorts";
+    private const float LauncherCanvasScale = 0.0008f;
+    private const float LauncherDistanceMeters = 1.28f;
+    private const float LauncherVerticalOffsetMeters = -0.34f;
+    private const float StartupPoseSettleSeconds = 0.6f;
 
     private readonly Dictionary<int, RemoteCameraWindow> _windowsByPort =
         new Dictionary<int, RemoteCameraWindow>();
@@ -26,8 +33,11 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
     private GameObject _legacyWindowObject;
     private bool _suspendedLegacyStereo;
 
+    private Transform _floatingRoot;
     private GameObject _launcherBarRoot;
     private Text _launcherStatusText;
+    private bool _userMovedAnyWindow;
+    private Coroutine _startupRecenterCoroutine;
 
     public int ActiveWindowCount => _windowsByPort.Count;
     public IReadOnlyCollection<int> ActivePorts => _windowsByPort.Keys;
@@ -46,8 +56,41 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
     private void Start()
     {
+        EnsureFloatingRoot();
         EnsureLauncherBar();
         TryAutoOpenFromLaunchArgs();
+        if (_startupRecenterCoroutine != null)
+        {
+            StopCoroutine(_startupRecenterCoroutine);
+        }
+        _startupRecenterCoroutine = StartCoroutine(RecenterAfterHeadsetPoseSettles());
+    }
+
+    private Transform EnsureFloatingRoot()
+    {
+        if (_floatingRoot == null)
+        {
+            // Keep all floating windows and the launcher bar at world root with
+            // unit scale so they never inherit UICameraCtrl/UIOperate's 0.003 UI scale.
+            GameObject rootObj = new GameObject("MultiCameraFloatingRoot");
+            rootObj.transform.SetParent(null, false);
+            rootObj.transform.position = Vector3.zero;
+            rootObj.transform.rotation = Quaternion.identity;
+            rootObj.transform.localScale = Vector3.one;
+            _floatingRoot = rootObj.transform;
+        }
+        return _floatingRoot;
+    }
+
+    public static bool IsAutoOpenDefaultEnabled()
+    {
+        return PlayerPrefs.GetInt(AutoOpenDefaultPreferenceKey, 1) != 0;
+    }
+
+    public static void SetAutoOpenDefaultEnabled(bool enabled)
+    {
+        PlayerPrefs.SetInt(AutoOpenDefaultPreferenceKey, enabled ? 1 : 0);
+        PlayerPrefs.Save();
     }
 
     public RemoteCameraWindow OpenWindow(MultiCameraStreamConfig config)
@@ -112,8 +155,13 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             spawnPos,
             spawnRot,
             RecenterWindow,
-            transform);
+            EnsureFloatingRoot());
         window.OnWindowClosed += HandleWindowClosed;
+        XRGrabInteractable grab = window.GetComponent<XRGrabInteractable>();
+        if (grab != null)
+        {
+            grab.selectEntered.AddListener(HandleAnyWindowGrabbed);
+        }
 
         _windowsByPort[config.Port] = window;
         _windowOrder.Add(config.Port);
@@ -263,6 +311,68 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         window.transform.localScale = Vector3.one;
     }
 
+    public void RecenterAllWindows()
+    {
+        GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
+        int count = Mathf.Max(1, _windowOrder.Count);
+        for (int i = 0; i < _windowOrder.Count; i++)
+        {
+            int port = _windowOrder[i];
+            if (_windowsByPort.TryGetValue(port, out RemoteCameraWindow window) && window != null)
+            {
+                MultiCameraPortUtility.ComputeSpawnPose(
+                    i,
+                    count,
+                    viewerPos,
+                    viewerRot,
+                    out Vector3 pos,
+                    out Quaternion rot);
+                window.transform.position = pos;
+                window.transform.rotation = rot;
+                window.transform.localScale = Vector3.one;
+            }
+        }
+
+        PositionLauncherBar(viewerPos, viewerRot);
+    }
+
+    private void PositionLauncherBar(Vector3 viewerPos, Quaternion viewerRot)
+    {
+        if (_launcherBarRoot == null)
+        {
+            return;
+        }
+
+        MultiCameraPortUtility.ComputeSpawnPose(
+            0,
+            1,
+            viewerPos,
+            viewerRot,
+            out Vector3 barPos,
+            out Quaternion barRot,
+            distanceMeters: LauncherDistanceMeters,
+            arcStepDegrees: 0f,
+            verticalOffsetMeters: LauncherVerticalOffsetMeters);
+        _launcherBarRoot.transform.position = barPos;
+        _launcherBarRoot.transform.rotation = barRot;
+        _launcherBarRoot.transform.localScale = Vector3.one;
+    }
+
+    private IEnumerator RecenterAfterHeadsetPoseSettles()
+    {
+        yield return new WaitForSecondsRealtime(StartupPoseSettleSeconds);
+        _startupRecenterCoroutine = null;
+        if (!_userMovedAnyWindow)
+        {
+            RecenterAllWindows();
+        }
+    }
+
+    private void HandleAnyWindowGrabbed(SelectEnterEventArgs _)
+    {
+        _userMovedAnyWindow = true;
+    }
+
     private void HandleWindowClosed(RemoteCameraWindow window)
     {
         if (window == null)
@@ -363,6 +473,14 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
         if (string.IsNullOrWhiteSpace(rawPorts))
         {
+            if (!IsAutoOpenDefaultEnabled())
+            {
+                return;
+            }
+
+            rawPorts = MultiCameraPortUtility.DefaultPortsCsv;
+            LogWindow.Info($"Auto-opening default 3 floating camera windows ({rawPorts}).");
+            OpenConfiguredPorts(rawPorts);
             return;
         }
 
@@ -410,29 +528,18 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         }
 
         GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
-        MultiCameraPortUtility.ComputeSpawnPose(
-            0,
-            1,
-            viewerPos,
-            viewerRot,
-            out Vector3 barPos,
-            out Quaternion barRot,
-            distanceMeters: 1.35f,
-            arcStepDegrees: 0f,
-            verticalOffsetMeters: -0.38f);
 
         _launcherBarRoot = new GameObject("MultiCameraLauncherBar");
-        _launcherBarRoot.transform.SetParent(transform, false);
-        _launcherBarRoot.transform.position = barPos;
-        _launcherBarRoot.transform.rotation = barRot;
+        _launcherBarRoot.transform.SetParent(EnsureFloatingRoot(), false);
+        PositionLauncherBar(viewerPos, viewerRot);
 
         Rigidbody rb = _launcherBarRoot.AddComponent<Rigidbody>();
         rb.useGravity = false;
         rb.isKinematic = true;
 
         BoxCollider dragCollider = _launcherBarRoot.AddComponent<BoxCollider>();
-        dragCollider.size = new Vector3(0.76f, 0.045f, 0.02f);
-        dragCollider.center = new Vector3(0f, 0.055f, 0.005f);
+        dragCollider.size = new Vector3(760f * LauncherCanvasScale, 45f * LauncherCanvasScale, 0.02f);
+        dragCollider.center = new Vector3(0f, 50f * LauncherCanvasScale, 0.005f);
 
         XRGrabInteractable grab = _launcherBarRoot.AddComponent<XRGrabInteractable>();
         grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
@@ -442,6 +549,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         grab.useDynamicAttach = true;
         grab.colliders.Clear();
         grab.colliders.Add(dragCollider);
+        grab.selectEntered.AddListener(HandleAnyWindowGrabbed);
 
         GameObject canvasObj = new GameObject(
             "Canvas",
@@ -450,7 +558,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             typeof(CanvasScaler),
             typeof(TrackedDeviceGraphicRaycaster));
         canvasObj.transform.SetParent(_launcherBarRoot.transform, false);
-        canvasObj.transform.localScale = Vector3.one * 0.001f;
+        canvasObj.transform.localScale = Vector3.one * LauncherCanvasScale;
 
         Canvas canvas = canvasObj.GetComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
@@ -485,10 +593,14 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12346, "Cam 2 (:12346)"));
         CreateBarButton(canvasObj.transform, font, "+ :12347", new Vector2(-48f, -26f), new Vector2(118f, 52f),
             new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12347, "Cam 3 (:12347)"));
-        CreateBarButton(canvasObj.transform, font, "+ Next", new Vector2(78f, -26f), new Vector2(112f, 52f),
-            new Color(0.22f, 0.55f, 0.36f, 1f), () => OpenNextAvailablePort());
-        CreateBarButton(canvasObj.transform, font, "Open 3", new Vector2(198f, -26f), new Vector2(112f, 52f),
-            new Color(0.24f, 0.50f, 0.24f, 1f), () => OpenConfiguredPorts());
+        CreateBarButton(canvasObj.transform, font, "Open 3", new Vector2(78f, -26f), new Vector2(112f, 52f),
+            new Color(0.24f, 0.50f, 0.24f, 1f), () =>
+            {
+                OpenConfiguredPorts();
+                RecenterAllWindows();
+            });
+        CreateBarButton(canvasObj.transform, font, "Recenter", new Vector2(198f, -26f), new Vector2(112f, 52f),
+            new Color(0.22f, 0.38f, 0.56f, 1f), RecenterAllWindows);
         CreateBarButton(canvasObj.transform, font, "Close All", new Vector2(318f, -26f), new Vector2(116f, 52f),
             new Color(0.70f, 0.22f, 0.22f, 1f), CloseAllWindows);
 
@@ -549,6 +661,17 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (_startupRecenterCoroutine != null)
+        {
+            StopCoroutine(_startupRecenterCoroutine);
+            _startupRecenterCoroutine = null;
+        }
         CloseAllWindows();
+        if (_floatingRoot != null)
+        {
+            Destroy(_floatingRoot.gameObject);
+            _floatingRoot = null;
+            _launcherBarRoot = null;
+        }
     }
 }

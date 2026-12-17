@@ -157,9 +157,9 @@ public static class MultiCameraPortUtility
         Quaternion viewerRotation,
         out Vector3 position,
         out Quaternion rotation,
-        float distanceMeters = 1.65f,
-        float arcStepDegrees = 28f,
-        float verticalOffsetMeters = -0.05f)
+        float distanceMeters = 1.35f,
+        float arcStepDegrees = 30f,
+        float verticalOffsetMeters = 0f)
     {
         int count = Mathf.Max(1, totalSlots);
         int clampedSlot = Mathf.Clamp(slotIndex, 0, count - 1);

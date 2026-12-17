@@ -101,9 +101,10 @@ public static class MultiCameraFloatingSelfTest
     private static void AssertFloatingWindowFactory()
     {
         MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(12346, "Test Cam");
+        Vector3 expectedPos = new Vector3(0.4f, 1.5f, 1.35f);
         RemoteCameraWindow window = FloatingCameraWindowFactory.Create(
             config,
-            new Vector3(0f, 1.5f, 1.6f),
+            expectedPos,
             Quaternion.identity,
             null);
         try
@@ -111,6 +112,11 @@ public static class MultiCameraFloatingSelfTest
             if (window == null || !window.IsFloatingWindow || window.FollowHead)
             {
                 throw new InvalidOperationException("Floating window flags not configured");
+            }
+            if (Vector3.Distance(window.transform.position, expectedPos) > 0.001f)
+            {
+                throw new InvalidOperationException(
+                    $"Floating window spawn position was overwritten: expected {expectedPos}, got {window.transform.position}");
             }
             if (window.RemoteCameraImage == null)
             {

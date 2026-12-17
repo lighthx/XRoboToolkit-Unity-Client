@@ -10,7 +10,7 @@ using UnityEngine.XR.Interaction.Toolkit.UI;
 /// </summary>
 public static class FloatingCameraWindowFactory
 {
-    public const float CanvasScale = 0.001f;
+    public const float CanvasScale = 0.00075f;
     public const float WindowWidthPx = 820f;
     public const float HeaderHeightPx = 64f;
     public const float VideoWidthPx = 800f;
@@ -140,12 +140,17 @@ public static class FloatingCameraWindowFactory
         rawImage.color = Color.white;
         rawImage.raycastTarget = false;
 
-        // Wire RemoteCameraWindow component.
+        // Wire RemoteCameraWindow component. Disable FollowHead immediately and
+        // re-apply the requested world pose because RemoteCameraWindow.Awake()
+        // snaps FollowHead windows to Camera.main on AddComponent.
         RemoteCameraWindow window = root.AddComponent<RemoteCameraWindow>();
         window.RemoteCameraImage = rawImage;
         window.StatusLabel = statusText;
         window.ConfigureFloating(config.StreamId, config.Title);
         window.NotifyLegacyPcCamera = config.NotifyLegacyPcCamera;
+        root.transform.position = worldPosition;
+        root.transform.rotation = worldRotation;
+        root.transform.localScale = Vector3.one;
 
         // Header action buttons: [-], [+], [Reset], [X].
         CreateHeaderButton(
