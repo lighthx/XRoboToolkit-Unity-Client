@@ -8,8 +8,8 @@ using UnityEngine;
 
 public static class VoiceDuplexBetaBuilder
 {
-    private const string DefaultApplicationIdentifier = "com.xrobotoolkit.client.voicebeta";
-    private const string DefaultProductName = "XRoboToolkit Voice Beta";
+    private const string DefaultApplicationIdentifier = "com.xrobotoolkit.client.multicam";
+    private const string DefaultProductName = "XRoboToolkitMultiCam";
     private const string DefaultVersionName = "1.1.2-beta.11";
     private const int DefaultVersionCode = 12;
     private const int TargetSdkApiLevel = 31;
