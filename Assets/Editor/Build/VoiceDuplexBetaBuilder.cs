@@ -46,6 +46,14 @@ public static class VoiceDuplexBetaBuilder
         RemoteRecordStatusSelfTest.Run();
         MultiCameraFloatingSelfTest.Run();
 
+        string applicationIdentifier = GetEnvironmentOrDefault(
+            "XRBT_BETA_APP_ID",
+            DefaultApplicationIdentifier
+        );
+        string productName = GetEnvironmentOrDefault(
+            "XRBT_BETA_PRODUCT_NAME",
+            DefaultProductName
+        );
         string versionName = GetEnvironmentOrDefault(
             "XRBT_BETA_VERSION_NAME",
             DefaultVersionName
@@ -89,9 +97,9 @@ public static class VoiceDuplexBetaBuilder
         {
             PlayerSettings.SetApplicationIdentifier(
                 BuildTargetGroup.Android,
-                DefaultApplicationIdentifier
+                applicationIdentifier
             );
-            PlayerSettings.productName = DefaultProductName;
+            PlayerSettings.productName = productName;
             PlayerSettings.bundleVersion = versionName;
             PlayerSettings.Android.bundleVersionCode = versionCode;
             PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
