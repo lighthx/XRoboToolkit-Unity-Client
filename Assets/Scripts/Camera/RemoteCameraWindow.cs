@@ -1,30 +1,43 @@
+using System;
 using System.Collections;
 using UnityEngine;
-using System.Net.Sockets;
-using System.Threading;
-using System.Threading.Tasks;
 using LitJson;
-using Network;
 using Robot;
 using UnityEngine.UI;
 
-
 /// <summary>
-/// Display window of PC camera
-/// Responsible for receiving, decoding, and displaying data
+/// Display window of a remote H.264 camera stream over TCP.
+/// Supports both the legacy head-locked single-window mode (:12345) and
+/// independent draggable floating windows with dedicated MediaDecoder instances.
 /// </summary>
 public class RemoteCameraWindow : MonoBehaviour
 {
     public RawImage RemoteCameraImage;
-    private TcpListener _tcpListener;
-    private TcpClient _client;
-    private NetworkStream _stream;
+    public CustomButton listenBtn;
+
+    [Header("Floating Window Options")]
+    [Tooltip("When true, locks the window to Camera.main every frame (legacy single-camera mode).")]
+    public bool FollowHead = true;
+
+    [Tooltip("When true, notifies legacy TcpHandler with StartReceivePcCamera / StopReceivePcCamera.")]
+    public bool NotifyLegacyPcCamera = true;
+
+    [Tooltip("When true, this window is managed as an independent floating window rather than toggling listenBtn.")]
+    public bool IsFloatingWindow = false;
+
+    [Tooltip("Optional status label updated with port/FPS health info.")]
+    public Text StatusLabel;
+
+    private MediaDecoder _decoder;
     private Texture2D _texture;
     public Texture2D Texture => _texture;
-    private byte[] _imageBuffer;
-    private CancellationTokenSource _receiveImageTs = null;
-    private Task _imageReceiveTask;
+
     private bool _listening;
+    private int _port;
+    private string _streamId;
+    private string _windowTitle;
+    private Coroutine _listenCoroutine;
+
     private float _nextDecoderPollRealtime;
     private float _nextHealthRealtime;
     private int _decoderPolls;
@@ -33,23 +46,41 @@ public class RemoteCameraWindow : MonoBehaviour
     private double _decoderPollTotalMs;
     private double _decoderPollMaxMs;
     private float _frameDeltaMaxMs;
+    private float _lastMeasuredFps;
 
     private const float HealthIntervalSeconds = 5f;
     private const float HitchThresholdMs = 25f;
 
     public bool IsListening => _listening;
+    public int Port => _port;
+    public string StreamId => _streamId;
+    public string WindowTitle => _windowTitle;
+    public float LastMeasuredFps => _lastMeasuredFps;
+
+    public event Action<RemoteCameraWindow> OnWindowClosed;
 
     private int _resolutionWidth = 2160;
     private int _resolutionHeight = 2160 / 2 * 4 / 3;
     private int _videoFps = 60;
     private int _bitrate = 40 * 1024 * 1024;
 
-    public CustomButton listenBtn;
-
     private void Awake()
     {
-        transform.position = Camera.main.transform.position;
-        transform.rotation = Camera.main.transform.rotation;
+        if (FollowHead && Camera.main != null)
+        {
+            transform.position = Camera.main.transform.position;
+            transform.rotation = Camera.main.transform.rotation;
+        }
+    }
+
+    public void ConfigureFloating(string streamId, string title)
+    {
+        IsFloatingWindow = true;
+        FollowHead = false;
+        NotifyLegacyPcCamera = false;
+        _streamId = string.IsNullOrWhiteSpace(streamId) ? $"cam_{GetInstanceID()}" : streamId;
+        _windowTitle = string.IsNullOrWhiteSpace(title) ? _streamId : title;
+        RefreshStatusLabel("Waiting...");
     }
 
     public void StartListen(int width, int height, int fps, int bitrate, int port)
@@ -60,22 +91,42 @@ public class RemoteCameraWindow : MonoBehaviour
         }
 
         _listening = true;
+        _port = port;
         _resolutionWidth = width;
         _resolutionHeight = height;
         _videoFps = fps;
         _bitrate = bitrate;
+        if (string.IsNullOrWhiteSpace(_streamId))
+        {
+            _streamId = $"cam_{port}";
+        }
+        if (string.IsNullOrWhiteSpace(_windowTitle))
+        {
+            _windowTitle = $"Camera :{port}";
+        }
         ResetPerformanceWindow();
+        RefreshStatusLabel($"Listening :{port}");
 
-        StartCoroutine(OnStartListen(port));
+        _listenCoroutine = StartCoroutine(OnStartListen(port));
     }
 
-    private void OnDisable()
+    public void StopListen()
     {
-        if (_listening)
+        if (_listenCoroutine != null)
         {
-            MediaDecoder.release();
-            _listening = false;
+            StopCoroutine(_listenCoroutine);
+            _listenCoroutine = null;
         }
+
+        if (_decoder != null)
+        {
+            _decoder.Dispose();
+            _decoder = null;
+        }
+
+        bool wasListening = _listening;
+        _listening = false;
+
         if (_texture != null)
         {
             if (RemoteCameraImage != null)
@@ -85,45 +136,96 @@ public class RemoteCameraWindow : MonoBehaviour
             Destroy(_texture);
             _texture = null;
         }
-        Debug.Log("RemoteCameraWindow OnDisable");
-        TcpHandler.SendFunctionValue("StopReceivePcCamera", "");
+
+        if (wasListening && NotifyLegacyPcCamera)
+        {
+            TcpHandler.SendFunctionValue("StopReceivePcCamera", "");
+        }
+
+        RefreshStatusLabel("Stopped");
+    }
+
+    private void OnDisable()
+    {
+        bool wasListening = _listening;
+        StopListen();
+        if (wasListening)
+        {
+            Debug.Log($"RemoteCameraWindow OnDisable (stream={_streamId}, port={_port})");
+        }
+    }
+
+    private void OnDestroy()
+    {
+        StopListen();
     }
 
     public void OnCloseBtn()
     {
-        // Notify the owner instead of changing only the visual toggle. The
-        // Listen-off callback sends CLOSE_CAMERA, revokes audio, and disconnects
-        // the managed control socket before this window is hidden.
-        listenBtn.SetOnAndNotify(false);
+        if (IsFloatingWindow)
+        {
+            StopListen();
+            OnWindowClosed?.Invoke(this);
+            Destroy(gameObject);
+            return;
+        }
+
+        // Legacy single-window mode: notify the owner instead of changing only
+        // the visual toggle. The Listen-off callback sends CLOSE_CAMERA, revokes
+        // audio, and disconnects the managed control socket before hiding.
+        if (listenBtn != null)
+        {
+            listenBtn.SetOnAndNotify(false);
+        }
         gameObject.SetActive(false);
     }
 
     public IEnumerator OnStartListen(int port)
     {
-        Debug.Log("StartListen port:" + port);
+        Debug.Log($"StartListen stream={_streamId} port={port} floating={IsFloatingWindow}");
 
         _texture = new Texture2D(_resolutionWidth, _resolutionHeight, TextureFormat.RGB24, false, false);
-        RemoteCameraImage.texture = _texture;
+        if (RemoteCameraImage != null)
+        {
+            RemoteCameraImage.texture = _texture;
+        }
         yield return null;
 
-        MediaDecoder.initialize((int)_texture.GetNativeTexturePtr(), _resolutionWidth, _resolutionHeight);
-        MediaDecoder.startServer(port, false);
+        if (!_listening || _texture == null)
+        {
+            _listenCoroutine = null;
+            yield break;
+        }
+
+        _decoder = new MediaDecoder();
+        _decoder.Initialize((int)_texture.GetNativeTexturePtr(), _resolutionWidth, _resolutionHeight);
+        _decoder.StartServer(port, false);
         yield return null;
 
-        JsonData cameraParam = new JsonData();
-        cameraParam["ip"] = Utils.GetLocalIPv4();
-        cameraParam["port"] = port;
-        cameraParam["width"] = _resolutionWidth;
-        cameraParam["height"] = _resolutionHeight;
-        cameraParam["fps"] = _videoFps;
-        cameraParam["bitrate"] = _bitrate;
-        TcpHandler.SendFunctionValue("StartReceivePcCamera", cameraParam.ToJson());
+        if (!_listening)
+        {
+            _listenCoroutine = null;
+            yield break;
+        }
+
+        if (NotifyLegacyPcCamera)
+        {
+            JsonData cameraParam = new JsonData();
+            cameraParam["ip"] = Utils.GetLocalIPv4();
+            cameraParam["port"] = port;
+            cameraParam["width"] = _resolutionWidth;
+            cameraParam["height"] = _resolutionHeight;
+            cameraParam["fps"] = _videoFps;
+            cameraParam["bitrate"] = _bitrate;
+            TcpHandler.SendFunctionValue("StartReceivePcCamera", cameraParam.ToJson());
+        }
+
+        _listenCoroutine = null;
     }
 
     private void LateUpdate()
     {
-        //Keep the window facing the camera at all times
-        if (Camera.main != null)
+        if (FollowHead && Camera.main != null)
         {
             transform.position = Camera.main.transform.position;
             transform.rotation = Camera.main.transform.rotation;
@@ -132,7 +234,7 @@ public class RemoteCameraWindow : MonoBehaviour
 
     private void Update()
     {
-        if (_texture == null || Application.platform != RuntimePlatform.Android)
+        if (_texture == null || _decoder == null || Application.platform != RuntimePlatform.Android)
         {
             return;
         }
@@ -153,10 +255,10 @@ public class RemoteCameraWindow : MonoBehaviour
         {
             _nextDecoderPollRealtime = now + 1f / pollRate;
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
-            bool hasFrame = MediaDecoder.isUpdateFrame();
+            bool hasFrame = _decoder.IsUpdateFrame();
             if (hasFrame)
             {
-                MediaDecoder.updateTexture();
+                _decoder.UpdateTexture();
                 GL.InvalidateState();
                 _textureUpdates++;
             }
@@ -171,17 +273,30 @@ public class RemoteCameraWindow : MonoBehaviour
         if (now >= _nextHealthRealtime)
         {
             float windowSeconds = HealthIntervalSeconds;
+            _lastMeasuredFps = _textureUpdates / windowSeconds;
             double averagePollMs = _decoderPolls > 0
                 ? _decoderPollTotalMs / _decoderPolls
                 : 0.0;
             CrashProbe.Breadcrumb(
                 "remote_video.health",
-                $"configured={_resolutionWidth}x{_resolutionHeight}@{_videoFps} " +
-                $"bitrate={_bitrate} texture_fps={_textureUpdates / windowSeconds:F1} " +
+                $"stream={_streamId} port={_port} configured={_resolutionWidth}x{_resolutionHeight}@{_videoFps} " +
+                $"bitrate={_bitrate} texture_fps={_lastMeasuredFps:F1} " +
                 $"polls={_decoderPolls} poll_avg_ms={averagePollMs:F3} " +
                 $"poll_max_ms={_decoderPollMaxMs:F3} hitch_frames={_hitchFrames} " +
                 $"frame_max_ms={_frameDeltaMaxMs:F1}");
+            RefreshStatusLabel(
+                _lastMeasuredFps > 0.1f
+                    ? $":{_port}  {_lastMeasuredFps:F1} fps"
+                    : $"Waiting :{_port}");
             ResetPerformanceWindow();
+        }
+    }
+
+    private void RefreshStatusLabel(string status)
+    {
+        if (StatusLabel != null)
+        {
+            StatusLabel.text = $"{_windowTitle}  [{status}]";
         }
     }
 

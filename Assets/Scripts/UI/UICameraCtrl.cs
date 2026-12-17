@@ -44,6 +44,7 @@ public partial class UICameraCtrl : MonoBehaviour
     private PicoMicrophoneStreamer microphoneStreamer;
     private RemoteVideoProjectionRenderer videoProjectionRenderer;
     private RemoteRecordStatusOverlay recordStatusOverlay;
+    private MultiCameraWindowManager multiCameraWindowManager;
     private string lastRecordStatusBreadcrumbState = string.Empty;
     private OperatorControlClient operatorControlClient;
     private Coroutine cameraRequestCoroutine;
@@ -102,6 +103,7 @@ public partial class UICameraCtrl : MonoBehaviour
         operatorControlClient.Error += OnControlClientError;
         EnsureVideoProjectionRenderer();
         EnsureRecordStatusOverlay();
+        EnsureMultiCameraWindowManager();
     }
 
     private void OnServerReceived(byte[] data)
@@ -654,6 +656,46 @@ public partial class UICameraCtrl : MonoBehaviour
         recordStatusOverlay.Configure();
     }
 
+    private void EnsureMultiCameraWindowManager()
+    {
+        if (multiCameraWindowManager == null)
+        {
+            multiCameraWindowManager = GetComponent<MultiCameraWindowManager>();
+            if (multiCameraWindowManager == null)
+            {
+                multiCameraWindowManager = gameObject.AddComponent<MultiCameraWindowManager>();
+            }
+        }
+        multiCameraWindowManager.BindLegacyComponents(
+            setLere,
+            videoProjectionRenderer,
+            RemoteCameraWindowObj);
+    }
+
+    public MultiCameraWindowManager MultiCameraManager
+    {
+        get
+        {
+            EnsureMultiCameraWindowManager();
+            return multiCameraWindowManager;
+        }
+    }
+
+    public void OpenFloatingCameraPort(int port)
+    {
+        MultiCameraManager.OpenWindowOnPort(port);
+    }
+
+    public void OpenDefaultFloatingCameras()
+    {
+        MultiCameraManager.OpenConfiguredPorts();
+    }
+
+    public void CloseAllFloatingCameras()
+    {
+        multiCameraWindowManager?.CloseAllWindows();
+    }
+
     private void ApplyRecordStatus(byte[] payload)
     {
         EnsureRecordStatusOverlay();
@@ -772,6 +814,10 @@ public partial class UICameraCtrl : MonoBehaviour
 
         // Get camera parameters
         var camPara = VideoSourceConfigManager.Instance.CameraParameters;
+
+        // If a floating window is already bound to the legacy streamingPort,
+        // close it so the legacy :12345 single-stream flow can bind cleanly.
+        multiCameraWindowManager?.CloseWindow(streamingPort);
 
         // Start listening to the camera
         RemoteCameraWindowObj.SetActive(true);

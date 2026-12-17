@@ -1,0 +1,554 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.UI;
+
+/// <summary>
+/// Manages multiple independent, draggable 3D floating camera windows.
+/// Each window owns its own MediaDecoder instance and TCP listening port
+/// (e.g. 12345, 12346, 12347) using the standard [4-byte big-endian length +
+/// H.264 payload] framing.
+/// </summary>
+public sealed class MultiCameraWindowManager : MonoBehaviour
+{
+    public const string AutoOpenIntentExtraKey = "multi_cam_ports";
+    public const string AutoOpenConfigFileName = "multi_cam_ports.txt";
+
+    private readonly Dictionary<int, RemoteCameraWindow> _windowsByPort =
+        new Dictionary<int, RemoteCameraWindow>();
+    private readonly List<int> _windowOrder = new List<int>();
+
+    private SetLERE _legacyStereoRenderer;
+    private RemoteVideoProjectionRenderer _legacyProjectionRenderer;
+    private GameObject _legacyWindowObject;
+    private bool _suspendedLegacyStereo;
+
+    private GameObject _launcherBarRoot;
+    private Text _launcherStatusText;
+
+    public int ActiveWindowCount => _windowsByPort.Count;
+    public IReadOnlyCollection<int> ActivePorts => _windowsByPort.Keys;
+
+    public event Action<int> OnActiveWindowCountChanged;
+
+    public void BindLegacyComponents(
+        SetLERE stereoRenderer,
+        RemoteVideoProjectionRenderer projectionRenderer,
+        GameObject legacyWindowObject)
+    {
+        _legacyStereoRenderer = stereoRenderer;
+        _legacyProjectionRenderer = projectionRenderer;
+        _legacyWindowObject = legacyWindowObject;
+    }
+
+    private void Start()
+    {
+        EnsureLauncherBar();
+        TryAutoOpenFromLaunchArgs();
+    }
+
+    public RemoteCameraWindow OpenWindow(MultiCameraStreamConfig config)
+    {
+        if (config == null)
+        {
+            throw new ArgumentNullException(nameof(config));
+        }
+
+        if (config.Port < MultiCameraPortUtility.MinPort ||
+            config.Port > MultiCameraPortUtility.MaxPort)
+        {
+            LogWindow.Warn($"Ignoring floating camera request with invalid port: {config.Port}");
+            return null;
+        }
+
+        if (_windowsByPort.TryGetValue(config.Port, out RemoteCameraWindow existing) &&
+            existing != null)
+        {
+            RecenterWindow(existing);
+            LogWindow.Info($"Floating camera window on port {config.Port} is already open.");
+            return existing;
+        }
+
+        if (_windowsByPort.Count >= MultiCameraPortUtility.MaxConcurrentWindows)
+        {
+            string msg =
+                $"Maximum {MultiCameraPortUtility.MaxConcurrentWindows} concurrent camera windows reached.";
+            LogWindow.Warn(msg);
+            Toast.Show(msg);
+            return null;
+        }
+
+        // If the legacy head-locked window is currently active on the same port
+        // (typically 12345), deactivate it cleanly before binding the floating
+        // window to avoid a port conflict.
+        if (_legacyWindowObject != null && _legacyWindowObject.activeSelf)
+        {
+            RemoteCameraWindow legacyWindow = _legacyWindowObject.GetComponent<RemoteCameraWindow>();
+            if (legacyWindow != null && legacyWindow.IsListening && legacyWindow.Port == config.Port)
+            {
+                legacyWindow.StopListen();
+                _legacyWindowObject.SetActive(false);
+            }
+        }
+
+        SuspendLegacyFullScreenRenderersIfNeeded();
+
+        int slotIndex = _windowOrder.Count;
+        int totalSlots = Mathf.Max(slotIndex + 1, 3);
+        GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
+        MultiCameraPortUtility.ComputeSpawnPose(
+            slotIndex,
+            totalSlots,
+            viewerPos,
+            viewerRot,
+            out Vector3 spawnPos,
+            out Quaternion spawnRot);
+
+        RemoteCameraWindow window = FloatingCameraWindowFactory.Create(
+            config,
+            spawnPos,
+            spawnRot,
+            RecenterWindow,
+            transform);
+        window.OnWindowClosed += HandleWindowClosed;
+
+        _windowsByPort[config.Port] = window;
+        _windowOrder.Add(config.Port);
+
+        window.StartListen(
+            config.Width,
+            config.Height,
+            config.Fps,
+            config.Bitrate,
+            config.Port);
+
+        CrashProbe.Breadcrumb(
+            "multi_camera.open",
+            $"port={config.Port} size={config.Width}x{config.Height}@{config.Fps} active={_windowsByPort.Count}");
+        LogWindow.Info(
+            $"Opened draggable floating camera window on TCP :{config.Port} ({config.Width}x{config.Height}@{config.Fps}).");
+
+        UpdateLauncherStatus();
+        OnActiveWindowCountChanged?.Invoke(_windowsByPort.Count);
+        return window;
+    }
+
+    public RemoteCameraWindow OpenWindowOnPort(int port, string title = null)
+    {
+        GetDefaultStreamParameters(out int width, out int height, out int fps, out int bitrate);
+        MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(
+            port,
+            title,
+            width,
+            height,
+            fps,
+            bitrate);
+        return OpenWindow(config);
+    }
+
+    public RemoteCameraWindow OpenNextAvailablePort()
+    {
+        int nextPort = MultiCameraPortUtility.AllocateNextPort(_windowsByPort.Keys);
+        return OpenWindowOnPort(nextPort);
+    }
+
+    public void OpenConfiguredPorts(string portsCsv = null)
+    {
+        List<int> ports = string.IsNullOrWhiteSpace(portsCsv)
+            ? MultiCameraPortUtility.LoadSavedPorts()
+            : MultiCameraPortUtility.ParsePorts(portsCsv);
+
+        if (ports.Count == 0)
+        {
+            ports = MultiCameraPortUtility.ParsePorts(MultiCameraPortUtility.DefaultPortsCsv);
+        }
+
+        GetDefaultStreamParameters(out int width, out int height, out int fps, out int bitrate);
+        GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
+
+        for (int i = 0; i < ports.Count; i++)
+        {
+            int port = ports[i];
+            if (_windowsByPort.ContainsKey(port))
+            {
+                continue;
+            }
+            if (_windowsByPort.Count >= MultiCameraPortUtility.MaxConcurrentWindows)
+            {
+                break;
+            }
+
+            MultiCameraStreamConfig config = MultiCameraStreamConfig.CreateDefault(
+                port,
+                $"Cam {i + 1} (:{port})",
+                width,
+                height,
+                fps,
+                bitrate);
+            RemoteCameraWindow window = OpenWindow(config);
+            if (window != null)
+            {
+                MultiCameraPortUtility.ComputeSpawnPose(
+                    i,
+                    ports.Count,
+                    viewerPos,
+                    viewerRot,
+                    out Vector3 pos,
+                    out Quaternion rot);
+                window.transform.position = pos;
+                window.transform.rotation = rot;
+            }
+        }
+    }
+
+    public bool CloseWindow(int port)
+    {
+        if (!_windowsByPort.TryGetValue(port, out RemoteCameraWindow window))
+        {
+            return false;
+        }
+
+        _windowsByPort.Remove(port);
+        _windowOrder.Remove(port);
+
+        if (window != null)
+        {
+            window.OnWindowClosed -= HandleWindowClosed;
+            window.StopListen();
+            Destroy(window.gameObject);
+        }
+
+        RestoreLegacyRenderersIfNoFloatingWindows();
+        UpdateLauncherStatus();
+        OnActiveWindowCountChanged?.Invoke(_windowsByPort.Count);
+        CrashProbe.Breadcrumb("multi_camera.close", $"port={port} active={_windowsByPort.Count}");
+        return true;
+    }
+
+    public void CloseAllWindows()
+    {
+        List<int> ports = new List<int>(_windowOrder);
+        for (int i = 0; i < ports.Count; i++)
+        {
+            CloseWindow(ports[i]);
+        }
+    }
+
+    public void RecenterWindow(RemoteCameraWindow window)
+    {
+        if (window == null)
+        {
+            return;
+        }
+
+        int slot = _windowOrder.IndexOf(window.Port);
+        if (slot < 0)
+        {
+            slot = 0;
+        }
+
+        GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
+        MultiCameraPortUtility.ComputeSpawnPose(
+            slot,
+            Mathf.Max(1, _windowOrder.Count),
+            viewerPos,
+            viewerRot,
+            out Vector3 pos,
+            out Quaternion rot);
+        window.transform.position = pos;
+        window.transform.rotation = rot;
+        window.transform.localScale = Vector3.one;
+    }
+
+    private void HandleWindowClosed(RemoteCameraWindow window)
+    {
+        if (window == null)
+        {
+            return;
+        }
+
+        window.OnWindowClosed -= HandleWindowClosed;
+        _windowsByPort.Remove(window.Port);
+        _windowOrder.Remove(window.Port);
+        RestoreLegacyRenderersIfNoFloatingWindows();
+        UpdateLauncherStatus();
+        OnActiveWindowCountChanged?.Invoke(_windowsByPort.Count);
+        CrashProbe.Breadcrumb("multi_camera.closed", $"port={window.Port} active={_windowsByPort.Count}");
+    }
+
+    private void SuspendLegacyFullScreenRenderersIfNeeded()
+    {
+        if (_legacyProjectionRenderer != null)
+        {
+            _legacyProjectionRenderer.RestoreFlatScreen();
+        }
+        if (_legacyStereoRenderer != null && !_suspendedLegacyStereo)
+        {
+            _legacyStereoRenderer.SetProjectionSuspended(true);
+            _suspendedLegacyStereo = true;
+        }
+    }
+
+    private void RestoreLegacyRenderersIfNoFloatingWindows()
+    {
+        if (_windowsByPort.Count > 0)
+        {
+            return;
+        }
+
+        if (_legacyStereoRenderer != null && _suspendedLegacyStereo)
+        {
+            _legacyStereoRenderer.SetProjectionSuspended(false);
+            _suspendedLegacyStereo = false;
+        }
+    }
+
+    private static void GetDefaultStreamParameters(
+        out int width,
+        out int height,
+        out int fps,
+        out int bitrate)
+    {
+        if (VideoSourceConfigManager.Instance != null &&
+            VideoSourceConfigManager.Instance.CurrentVideoSource != null)
+        {
+            CameraParameters p = VideoSourceConfigManager.Instance.CameraParameters;
+            width = p.width > 0 ? p.width : MultiCameraStreamConfig.DefaultWidth;
+            height = p.height > 0 ? p.height : MultiCameraStreamConfig.DefaultHeight;
+            fps = p.fps > 0 ? p.fps : MultiCameraStreamConfig.DefaultFps;
+            bitrate = p.bitrate > 0 ? p.bitrate : MultiCameraStreamConfig.DefaultBitrate;
+            return;
+        }
+
+        width = MultiCameraStreamConfig.DefaultWidth;
+        height = MultiCameraStreamConfig.DefaultHeight;
+        fps = MultiCameraStreamConfig.DefaultFps;
+        bitrate = MultiCameraStreamConfig.DefaultBitrate;
+    }
+
+    private static void GetViewerPose(out Vector3 position, out Quaternion rotation)
+    {
+        if (Camera.main != null)
+        {
+            position = Camera.main.transform.position;
+            rotation = Camera.main.transform.rotation;
+            return;
+        }
+
+        position = new Vector3(0f, 1.4f, 0f);
+        rotation = Quaternion.identity;
+    }
+
+    private void TryAutoOpenFromLaunchArgs()
+    {
+        string rawPorts = ReadAndroidIntentStringExtra(AutoOpenIntentExtraKey);
+        if (string.IsNullOrWhiteSpace(rawPorts))
+        {
+            string filePath = Path.Combine(Application.persistentDataPath, AutoOpenConfigFileName);
+            if (File.Exists(filePath))
+            {
+                try
+                {
+                    rawPorts = File.ReadAllText(filePath).Trim();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"Failed to read {filePath}: {ex.Message}");
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(rawPorts))
+        {
+            return;
+        }
+
+        List<int> ports = MultiCameraPortUtility.ParsePorts(rawPorts);
+        if (ports.Count > 0)
+        {
+            LogWindow.Info($"Auto-opening multi-camera floating windows for ports: {string.Join(",", ports)}");
+            OpenConfiguredPorts(rawPorts);
+        }
+    }
+
+    private static string ReadAndroidIntentStringExtra(string key)
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            using (AndroidJavaClass unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using (AndroidJavaObject activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
+            using (AndroidJavaObject intent = activity?.Call<AndroidJavaObject>("getIntent"))
+            {
+                if (intent != null && intent.Call<bool>("hasExtra", key))
+                {
+                    return intent.Call<string>("getStringExtra", key);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"ReadAndroidIntentStringExtra({key}) failed: {ex.Message}");
+        }
+#endif
+        return null;
+    }
+
+    /// <summary>
+    /// Creates a compact, draggable WorldSpace control bar so operators in VR
+    /// can open/close multi-port floating camera windows (12345/12346/12347/+)
+    /// without altering the legacy Main.unity hierarchy.
+    /// </summary>
+    private void EnsureLauncherBar()
+    {
+        if (_launcherBarRoot != null)
+        {
+            return;
+        }
+
+        GetViewerPose(out Vector3 viewerPos, out Quaternion viewerRot);
+        MultiCameraPortUtility.ComputeSpawnPose(
+            0,
+            1,
+            viewerPos,
+            viewerRot,
+            out Vector3 barPos,
+            out Quaternion barRot,
+            distanceMeters: 1.35f,
+            arcStepDegrees: 0f,
+            verticalOffsetMeters: -0.38f);
+
+        _launcherBarRoot = new GameObject("MultiCameraLauncherBar");
+        _launcherBarRoot.transform.SetParent(transform, false);
+        _launcherBarRoot.transform.position = barPos;
+        _launcherBarRoot.transform.rotation = barRot;
+
+        Rigidbody rb = _launcherBarRoot.AddComponent<Rigidbody>();
+        rb.useGravity = false;
+        rb.isKinematic = true;
+
+        BoxCollider dragCollider = _launcherBarRoot.AddComponent<BoxCollider>();
+        dragCollider.size = new Vector3(0.76f, 0.045f, 0.02f);
+        dragCollider.center = new Vector3(0f, 0.055f, 0.005f);
+
+        XRGrabInteractable grab = _launcherBarRoot.AddComponent<XRGrabInteractable>();
+        grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
+        grab.trackPosition = true;
+        grab.trackRotation = true;
+        grab.throwOnDetach = false;
+        grab.useDynamicAttach = true;
+        grab.colliders.Clear();
+        grab.colliders.Add(dragCollider);
+
+        GameObject canvasObj = new GameObject(
+            "Canvas",
+            typeof(RectTransform),
+            typeof(Canvas),
+            typeof(CanvasScaler),
+            typeof(TrackedDeviceGraphicRaycaster));
+        canvasObj.transform.SetParent(_launcherBarRoot.transform, false);
+        canvasObj.transform.localScale = Vector3.one * 0.001f;
+
+        Canvas canvas = canvasObj.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.WorldSpace;
+        canvas.worldCamera = Camera.main;
+
+        RectTransform canvasRect = canvasObj.GetComponent<RectTransform>();
+        canvasRect.sizeDelta = new Vector2(780f, 140f);
+
+        Image bg = canvasObj.AddComponent<Image>();
+        bg.color = new Color(0.08f, 0.11f, 0.16f, 0.90f);
+
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+
+        GameObject statusObj = new GameObject("Status", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        statusObj.transform.SetParent(canvasObj.transform, false);
+        RectTransform statusRect = statusObj.GetComponent<RectTransform>();
+        statusRect.anchorMin = new Vector2(0f, 1f);
+        statusRect.anchorMax = new Vector2(1f, 1f);
+        statusRect.pivot = new Vector2(0.5f, 1f);
+        statusRect.anchoredPosition = new Vector2(0f, -8f);
+        statusRect.sizeDelta = new Vector2(-24f, 40f);
+        _launcherStatusText = statusObj.GetComponent<Text>();
+        _launcherStatusText.font = font;
+        _launcherStatusText.fontSize = 24;
+        _launcherStatusText.color = Color.white;
+        _launcherStatusText.alignment = TextAnchor.MiddleLeft;
+        _launcherStatusText.raycastTarget = false;
+
+        CreateBarButton(canvasObj.transform, font, "+ :12345", new Vector2(-300f, -26f), new Vector2(118f, 52f),
+            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12345, "Cam 1 (:12345)"));
+        CreateBarButton(canvasObj.transform, font, "+ :12346", new Vector2(-174f, -26f), new Vector2(118f, 52f),
+            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12346, "Cam 2 (:12346)"));
+        CreateBarButton(canvasObj.transform, font, "+ :12347", new Vector2(-48f, -26f), new Vector2(118f, 52f),
+            new Color(0.18f, 0.45f, 0.72f, 1f), () => OpenWindowOnPort(12347, "Cam 3 (:12347)"));
+        CreateBarButton(canvasObj.transform, font, "+ Next", new Vector2(78f, -26f), new Vector2(112f, 52f),
+            new Color(0.22f, 0.55f, 0.36f, 1f), () => OpenNextAvailablePort());
+        CreateBarButton(canvasObj.transform, font, "Open 3", new Vector2(198f, -26f), new Vector2(112f, 52f),
+            new Color(0.24f, 0.50f, 0.24f, 1f), () => OpenConfiguredPorts());
+        CreateBarButton(canvasObj.transform, font, "Close All", new Vector2(318f, -26f), new Vector2(116f, 52f),
+            new Color(0.70f, 0.22f, 0.22f, 1f), CloseAllWindows);
+
+        UpdateLauncherStatus();
+    }
+
+    private static void CreateBarButton(
+        Transform parent,
+        Font font,
+        string label,
+        Vector2 anchoredPos,
+        Vector2 size,
+        Color bgColor,
+        Action onClick)
+    {
+        GameObject obj = new GameObject($"Btn_{label}", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+        obj.transform.SetParent(parent, false);
+        RectTransform rect = obj.GetComponent<RectTransform>();
+        rect.anchoredPosition = anchoredPos;
+        rect.sizeDelta = size;
+
+        Image img = obj.GetComponent<Image>();
+        img.color = bgColor;
+
+        Button btn = obj.GetComponent<Button>();
+        btn.targetGraphic = img;
+        btn.onClick.AddListener(() => onClick?.Invoke());
+
+        GameObject txtObj = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
+        txtObj.transform.SetParent(obj.transform, false);
+        RectTransform txtRect = txtObj.GetComponent<RectTransform>();
+        txtRect.anchorMin = Vector2.zero;
+        txtRect.anchorMax = Vector2.one;
+        txtRect.offsetMin = Vector2.zero;
+        txtRect.offsetMax = Vector2.zero;
+        Text txt = txtObj.GetComponent<Text>();
+        txt.font = font;
+        txt.fontSize = 22;
+        txt.color = Color.white;
+        txt.alignment = TextAnchor.MiddleCenter;
+        txt.text = label;
+        txt.raycastTarget = false;
+    }
+
+    private void UpdateLauncherStatus()
+    {
+        if (_launcherStatusText == null)
+        {
+            return;
+        }
+
+        string portsSummary = _windowOrder.Count > 0
+            ? string.Join(", ", _windowOrder)
+            : "none";
+        _launcherStatusText.text =
+            $"Multi-Camera Floating ({_windowsByPort.Count}/{MultiCameraPortUtility.MaxConcurrentWindows})  Ports: {portsSummary}";
+    }
+
+    private void OnDestroy()
+    {
+        CloseAllWindows();
+    }
+}

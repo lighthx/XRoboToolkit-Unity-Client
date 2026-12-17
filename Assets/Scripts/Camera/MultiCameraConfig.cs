@@ -1,0 +1,192 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+/// <summary>
+/// Configuration and layout utilities for multi-port floating camera windows.
+/// Each floating window listens on its own TCP port using the existing
+/// [4-byte big-endian length + H.264 payload] framing supported by MediaDecoder.
+/// </summary>
+[Serializable]
+public sealed class MultiCameraStreamConfig
+{
+    public const int DefaultBasePort = 12345;
+    public const int DefaultWidth = 1280;
+    public const int DefaultHeight = 720;
+    public const int DefaultFps = 30;
+    public const int DefaultBitrate = 4 * 1024 * 1024;
+
+    public string StreamId;
+    public string Title;
+    public int Port;
+    public int Width;
+    public int Height;
+    public int Fps;
+    public int Bitrate;
+    public bool NotifyLegacyPcCamera;
+
+    public static MultiCameraStreamConfig CreateDefault(
+        int port,
+        string title = null,
+        int width = DefaultWidth,
+        int height = DefaultHeight,
+        int fps = DefaultFps,
+        int bitrate = DefaultBitrate)
+    {
+        return new MultiCameraStreamConfig
+        {
+            StreamId = $"cam_{port}",
+            Title = string.IsNullOrWhiteSpace(title) ? $"Camera :{port}" : title.Trim(),
+            Port = port,
+            Width = width > 0 ? width : DefaultWidth,
+            Height = height > 0 ? height : DefaultHeight,
+            Fps = fps > 0 ? fps : DefaultFps,
+            Bitrate = bitrate > 0 ? bitrate : DefaultBitrate,
+            NotifyLegacyPcCamera = false,
+        };
+    }
+}
+
+public static class MultiCameraPortUtility
+{
+    public const string PortsPreferenceKey = "MultiCamera.ConfiguredPorts";
+    public const string DefaultPortsCsv = "12345,12346,12347";
+    public const int MinPort = 1024;
+    public const int MaxPort = 65535;
+    public const int MaxConcurrentWindows = 4;
+
+    private static readonly char[] Separators = { ',', ';', ' ', '\t', '\r', '\n' };
+
+    public static List<int> ParsePorts(string raw, int maxCount = MaxConcurrentWindows)
+    {
+        List<int> result = new List<int>();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return result;
+        }
+
+        int limit = maxCount > 0 ? maxCount : MaxConcurrentWindows;
+        string[] tokens = raw.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < tokens.Length && result.Count < limit; i++)
+        {
+            if (int.TryParse(tokens[i].Trim(), out int port) &&
+                port >= MinPort &&
+                port <= MaxPort &&
+                !result.Contains(port))
+            {
+                result.Add(port);
+            }
+        }
+
+        return result;
+    }
+
+    public static List<int> LoadSavedPorts()
+    {
+        string raw = PlayerPrefs.GetString(PortsPreferenceKey, DefaultPortsCsv);
+        List<int> parsed = ParsePorts(raw);
+        if (parsed.Count == 0)
+        {
+            parsed = ParsePorts(DefaultPortsCsv);
+        }
+        return parsed;
+    }
+
+    public static string SavePorts(IEnumerable<int> ports)
+    {
+        List<int> valid = new List<int>();
+        if (ports != null)
+        {
+            foreach (int port in ports)
+            {
+                if (port >= MinPort && port <= MaxPort && !valid.Contains(port))
+                {
+                    valid.Add(port);
+                    if (valid.Count >= MaxConcurrentWindows)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (valid.Count == 0)
+        {
+            valid = ParsePorts(DefaultPortsCsv);
+        }
+
+        string csv = string.Join(",", valid);
+        PlayerPrefs.SetString(PortsPreferenceKey, csv);
+        PlayerPrefs.Save();
+        return csv;
+    }
+
+    public static int AllocateNextPort(IEnumerable<int> inUsePorts, int preferredStart = MultiCameraStreamConfig.DefaultBasePort)
+    {
+        HashSet<int> used = new HashSet<int>();
+        if (inUsePorts != null)
+        {
+            foreach (int p in inUsePorts)
+            {
+                used.Add(p);
+            }
+        }
+
+        int candidate = Mathf.Clamp(preferredStart, MinPort, MaxPort);
+        while (candidate <= MaxPort && used.Contains(candidate))
+        {
+            candidate++;
+        }
+
+        if (candidate <= MaxPort)
+        {
+            return candidate;
+        }
+
+        return Robot.Utils.GetAvailablePort();
+    }
+
+    /// <summary>
+    /// Computes an ergonomic curved-arc spawn pose in front of the viewer so
+    /// multiple floating camera windows do not overlap on creation.
+    /// </summary>
+    public static void ComputeSpawnPose(
+        int slotIndex,
+        int totalSlots,
+        Vector3 viewerPosition,
+        Quaternion viewerRotation,
+        out Vector3 position,
+        out Quaternion rotation,
+        float distanceMeters = 1.65f,
+        float arcStepDegrees = 28f,
+        float verticalOffsetMeters = -0.05f)
+    {
+        int count = Mathf.Max(1, totalSlots);
+        int clampedSlot = Mathf.Clamp(slotIndex, 0, count - 1);
+        float centeredIndex = clampedSlot - (count - 1) * 0.5f;
+        float yawDegrees = centeredIndex * arcStepDegrees;
+
+        Vector3 forward = viewerRotation * Vector3.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < 0.0001f)
+        {
+            forward = Vector3.forward;
+        }
+        forward.Normalize();
+
+        Quaternion flatYaw = Quaternion.LookRotation(forward, Vector3.up);
+        Quaternion arcRotation = flatYaw * Quaternion.Euler(0f, yawDegrees, 0f);
+        Vector3 offset = arcRotation * (Vector3.forward * distanceMeters);
+        offset.y += verticalOffsetMeters;
+
+        position = viewerPosition + offset;
+        // Face the viewer cleanly around the Y axis.
+        Vector3 lookDir = position - viewerPosition;
+        lookDir.y = 0f;
+        if (lookDir.sqrMagnitude < 0.0001f)
+        {
+            lookDir = forward;
+        }
+        rotation = Quaternion.LookRotation(lookDir.normalized, Vector3.up);
+    }
+}

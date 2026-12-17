@@ -44,6 +44,7 @@ public static class VoiceDuplexBetaBuilder
         RemoteVisionAddressStoreSelfTest.Run();
         PicoStreamPerformanceSelfTest.Run();
         RemoteRecordStatusSelfTest.Run();
+        MultiCameraFloatingSelfTest.Run();
 
         string versionName = GetEnvironmentOrDefault(
             "XRBT_BETA_VERSION_NAME",
