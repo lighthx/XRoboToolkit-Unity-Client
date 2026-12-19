@@ -1,0 +1,1099 @@
+{
+  "schema_version": 1,
+  "robot_model": "unitree_g1_29dof_mode_15_with_dex1_1",
+  "source_urdf": "robot/g1_description/g1_29dof_mode_15_with_dex1_1.urdf (1:1 identical visual links to robot22-run-3aeb9ca7/run/formal/robot-calibrated.urdf)",
+  "source_format": "binary STL (unitreerobotics/unitree_ros g1_description/meshes)",
+  "export_format": "Wavefront OBJ (indexed triangles, v + f, right-hand outward winding)",
+  "coordinate_system": "right-handed ROS/URDF link-local frame (X forward, Y left, Z up); axes NOT altered during export",
+  "units": "meters (1.0 = 1.0 m)",
+  "unity_import_note": "OBJ files store raw right-handed URDF meter coordinates unchanged. If parsed directly at runtime in C# (recommended for StreamingAssets/direct FK), apply the same right-handed URDF FK + OpenCV camera projection without modifying mesh vertices. If imported through Unity Editor AssetImporter, remember Unity auto-negates X on OBJ import.",
+  "dex1_joint_note": "URDF Dex1 links are {left,right}_dex1_base_link (fixed from wrist_yaw_link, xyz=[0.0415,0,0]) and {left,right}_dex1_finger_link_{1,2} driven by prismatic {left,right}_dex1_finger_joint_1 (axis=[0,-1,0], limits=[-0.02,0.0245] m) and mimic {left,right}_dex1_finger_joint_2 (axis=[0,1,0], multiplier=1, offset=0). Live eva-00 teleop_server publishes left/right_dex1_finger_joint_1 directly in meters (sei_index=29,30). Legacy MCAPs (such as robot22-run-3aeb9ca7) publish left/right_dex1_motor_joint in raw motor radians (sei_index=29,30 -> finger sei_index=-1); fallback formula from hand_state_provider.cpp: q_finger_m = clamp(-0.02 + 0.00809090909090909 * q_motor, -0.02, 0.0245).",
+  "head_camera_occlusion_note": "Links in part_group \"torso\" and \"head\" have default_visible=false because head_link/torso_link sit immediately around calibrated_head_optical. In skeleton mode, the diagonal green line in head_left comes from torso_link -> d435_link (group=\"head\", #76FF03), whose endpoint d435_link is only z=0.0278 m in front of calibrated_head_optical.",
+  "distortion_foldback_note": "When projecting 3D mesh vertices through OpenCV plumb_bob radial distortion (k1,k2,k3), guard against Brown-Conrady polynomial foldback for extreme off-axis/near-camera points (e.g., shoulder links in head cam or opposite arm in wrist cam): require z > 0.04 m, undistorted |x/z| <= 1.25 * max(cx, W-cx)/fx, |y/z| <= 1.25 * max(cy, H-cy)/fy, rad > 0.2, and d(r_d)/dr = 1 + 3*k1*r^2 + 5*k2*r^4 + 7*k3*r^6 > 0.",
+  "total_unique_meshes": 24,
+  "total_links": 27,
+  "total_unique_triangles": 85402,
+  "total_mesh_bytes": 2530425,
+  "links": [
+    {
+      "link_name": "left_shoulder_pitch_link",
+      "mesh_file": "left_shoulder_pitch_link.obj",
+      "source_mesh_file": "meshes/left_shoulder_pitch_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 1102,
+      "triangles": 2200,
+      "source_triangles": 3534,
+      "file_bytes": 63035,
+      "bbox_m": {
+        "min": [
+          -0.031012,
+          0,
+          -0.05033
+        ],
+        "max": [
+          0.031036,
+          0.074498,
+          0.040043
+        ]
+      },
+      "bbox_max_drift_m": 0.000007
+    },
+    {
+      "link_name": "left_shoulder_roll_link",
+      "mesh_file": "left_shoulder_roll_link.obj",
+      "source_mesh_file": "meshes/left_shoulder_roll_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 1752,
+      "triangles": 3500,
+      "source_triangles": 8004,
+      "file_bytes": 105865,
+      "bbox_m": {
+        "min": [
+          -0.040153,
+          -0.032835,
+          -0.1032
+        ],
+        "max": [
+          0.041036,
+          0.039942,
+          0.033427
+        ]
+      },
+      "bbox_max_drift_m": 0.00008
+    },
+    {
+      "link_name": "left_shoulder_yaw_link",
+      "mesh_file": "left_shoulder_yaw_link.obj",
+      "source_mesh_file": "meshes/left_shoulder_yaw_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 1391,
+      "triangles": 2800,
+      "source_triangles": 4982,
+      "file_bytes": 83180,
+      "bbox_m": {
+        "min": [
+          -0.032811,
+          -0.041412,
+          -0.113697
+        ],
+        "max": [
+          0.048375,
+          0.033106,
+          0.031574
+        ]
+      },
+      "bbox_max_drift_m": 0.000001
+    },
+    {
+      "link_name": "left_elbow_link",
+      "mesh_file": "left_elbow_link.obj",
+      "source_mesh_file": "meshes/left_elbow_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 889,
+      "triangles": 1774,
+      "source_triangles": 1774,
+      "file_bytes": 50470,
+      "bbox_m": {
+        "min": [
+          -0.029775,
+          -0.031255,
+          -0.04543
+        ],
+        "max": [
+          0.1,
+          0.034777,
+          0.029775
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "left_wrist_roll_link",
+      "mesh_file": "left_wrist_roll_link_5010.obj",
+      "source_mesh_file": "meshes/left_wrist_roll_link_5010.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 2754,
+      "triangles": 5500,
+      "source_triangles": 17982,
+      "file_bytes": 168052,
+      "bbox_m": {
+        "min": [
+          0.000003,
+          -0.030427,
+          -0.029999
+        ],
+        "max": [
+          0.058007,
+          0.030482,
+          0.030002
+        ]
+      },
+      "bbox_max_drift_m": 0.000004
+    },
+    {
+      "link_name": "left_wrist_pitch_link",
+      "mesh_file": "left_wrist_pitch_link_5010.obj",
+      "source_mesh_file": "meshes/left_wrist_pitch_link_5010.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 918,
+      "triangles": 1834,
+      "source_triangles": 1834,
+      "file_bytes": 50759,
+      "bbox_m": {
+        "min": [
+          -0.028995,
+          -0.029,
+          -0.028997
+        ],
+        "max": [
+          0.079992,
+          0.029,
+          0.028999
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "left_wrist_yaw_link",
+      "mesh_file": "left_wrist_yaw_link_5010.obj",
+      "source_mesh_file": "meshes/left_wrist_yaw_link_5010.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 2776,
+      "triangles": 5500,
+      "source_triangles": 13642,
+      "file_bytes": 168940,
+      "bbox_m": {
+        "min": [
+          -0.019996,
+          -0.023865,
+          -0.030497
+        ],
+        "max": [
+          0.041,
+          0.023865,
+          0.030497
+        ]
+      },
+      "bbox_max_drift_m": 0.000004
+    },
+    {
+      "link_name": "left_dex1_base_link",
+      "mesh_file": "Dex1_base_link.obj",
+      "source_mesh_file": "meshes/Dex1_base_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_gripper",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 4814,
+      "triangles": 9984,
+      "source_triangles": 56498,
+      "file_bytes": 294884,
+      "bbox_m": {
+        "min": [
+          0,
+          -0.029,
+          -0.031
+        ],
+        "max": [
+          0.0693,
+          0.029,
+          0.031
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "left_dex1_finger_link_1",
+      "mesh_file": "Dex1_finger_link_1.obj",
+      "source_mesh_file": "meshes/Dex1_finger_link_1.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_gripper",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 3121,
+      "triangles": 6276,
+      "source_triangles": 6276,
+      "file_bytes": 187128,
+      "bbox_m": {
+        "min": [
+          0.0523,
+          -0.038936,
+          -0.0145
+        ],
+        "max": [
+          0.143259,
+          0.039064,
+          0.0196
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "left_dex1_finger_link_2",
+      "mesh_file": "Dex1_finger_link_2.obj",
+      "source_mesh_file": "meshes/Dex1_finger_link_2.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "left_gripper",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 3121,
+      "triangles": 6276,
+      "source_triangles": 6276,
+      "file_bytes": 188271,
+      "bbox_m": {
+        "min": [
+          0.0523,
+          -0.039064,
+          -0.0196
+        ],
+        "max": [
+          0.143259,
+          0.038936,
+          0.0145
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "right_shoulder_pitch_link",
+      "mesh_file": "right_shoulder_pitch_link.obj",
+      "source_mesh_file": "meshes/right_shoulder_pitch_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 1102,
+      "triangles": 2200,
+      "source_triangles": 3534,
+      "file_bytes": 64033,
+      "bbox_m": {
+        "min": [
+          -0.031012,
+          -0.074498,
+          -0.05033
+        ],
+        "max": [
+          0.031036,
+          0,
+          0.040043
+        ]
+      },
+      "bbox_max_drift_m": 0.000007
+    },
+    {
+      "link_name": "right_shoulder_roll_link",
+      "mesh_file": "right_shoulder_roll_link.obj",
+      "source_mesh_file": "meshes/right_shoulder_roll_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 1752,
+      "triangles": 3500,
+      "source_triangles": 8036,
+      "file_bytes": 106298,
+      "bbox_m": {
+        "min": [
+          -0.04015,
+          -0.039935,
+          -0.1032
+        ],
+        "max": [
+          0.041036,
+          0.032898,
+          0.033427
+        ]
+      },
+      "bbox_max_drift_m": 0.000017
+    },
+    {
+      "link_name": "right_shoulder_yaw_link",
+      "mesh_file": "right_shoulder_yaw_link.obj",
+      "source_mesh_file": "meshes/right_shoulder_yaw_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 1391,
+      "triangles": 2800,
+      "source_triangles": 4998,
+      "file_bytes": 82926,
+      "bbox_m": {
+        "min": [
+          -0.032811,
+          -0.033106,
+          -0.113697
+        ],
+        "max": [
+          0.048375,
+          0.041412,
+          0.031574
+        ]
+      },
+      "bbox_max_drift_m": 0.000001
+    },
+    {
+      "link_name": "right_elbow_link",
+      "mesh_file": "right_elbow_link.obj",
+      "source_mesh_file": "meshes/right_elbow_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 889,
+      "triangles": 1774,
+      "source_triangles": 1774,
+      "file_bytes": 50893,
+      "bbox_m": {
+        "min": [
+          -0.029775,
+          -0.034777,
+          -0.04543
+        ],
+        "max": [
+          0.1,
+          0.031255,
+          0.029775
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "right_wrist_roll_link",
+      "mesh_file": "right_wrist_roll_link_5010.obj",
+      "source_mesh_file": "meshes/right_wrist_roll_link_5010.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 2754,
+      "triangles": 5500,
+      "source_triangles": 17982,
+      "file_bytes": 168333,
+      "bbox_m": {
+        "min": [
+          0.000003,
+          -0.030482,
+          -0.029993
+        ],
+        "max": [
+          0.058007,
+          0.030427,
+          0.03
+        ]
+      },
+      "bbox_max_drift_m": 0.000009
+    },
+    {
+      "link_name": "right_wrist_pitch_link",
+      "mesh_file": "right_wrist_pitch_link_5010.obj",
+      "source_mesh_file": "meshes/right_wrist_pitch_link_5010.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 918,
+      "triangles": 1834,
+      "source_triangles": 1834,
+      "file_bytes": 50753,
+      "bbox_m": {
+        "min": [
+          -0.028995,
+          -0.029,
+          -0.028999
+        ],
+        "max": [
+          0.079992,
+          0.029,
+          0.028997
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "right_wrist_yaw_link",
+      "mesh_file": "right_wrist_yaw_link_5010.obj",
+      "source_mesh_file": "meshes/right_wrist_yaw_link_5010.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_arm",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 2776,
+      "triangles": 5500,
+      "source_triangles": 13642,
+      "file_bytes": 169007,
+      "bbox_m": {
+        "min": [
+          -0.019996,
+          -0.023865,
+          -0.030497
+        ],
+        "max": [
+          0.041,
+          0.023863,
+          0.030497
+        ]
+      },
+      "bbox_max_drift_m": 0.000004
+    },
+    {
+      "link_name": "right_dex1_base_link",
+      "mesh_file": "Dex1_base_link.obj",
+      "source_mesh_file": "meshes/Dex1_base_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_gripper",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 4814,
+      "triangles": 9984,
+      "source_triangles": 56498,
+      "file_bytes": 294884,
+      "bbox_m": {
+        "min": [
+          0,
+          -0.029,
+          -0.031
+        ],
+        "max": [
+          0.0693,
+          0.029,
+          0.031
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "right_dex1_finger_link_1",
+      "mesh_file": "Dex1_finger_link_1.obj",
+      "source_mesh_file": "meshes/Dex1_finger_link_1.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_gripper",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 3121,
+      "triangles": 6276,
+      "source_triangles": 6276,
+      "file_bytes": 187128,
+      "bbox_m": {
+        "min": [
+          0.0523,
+          -0.038936,
+          -0.0145
+        ],
+        "max": [
+          0.143259,
+          0.039064,
+          0.0196
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "right_dex1_finger_link_2",
+      "mesh_file": "Dex1_finger_link_2.obj",
+      "source_mesh_file": "meshes/Dex1_finger_link_2.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "right_gripper",
+      "default_visible": true,
+      "in_calib_bundle": true,
+      "vertices": 3121,
+      "triangles": 6276,
+      "source_triangles": 6276,
+      "file_bytes": 188271,
+      "bbox_m": {
+        "min": [
+          0.0523,
+          -0.039064,
+          -0.0196
+        ],
+        "max": [
+          0.143259,
+          0.038936,
+          0.0145
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "pelvis",
+      "mesh_file": "pelvis.obj",
+      "source_mesh_file": "meshes/pelvis.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "torso",
+      "default_visible": false,
+      "in_calib_bundle": true,
+      "vertices": 912,
+      "triangles": 1800,
+      "source_triangles": 21216,
+      "file_bytes": 51792,
+      "bbox_m": {
+        "min": [
+          -0.048743,
+          -0.064452,
+          -0.147372
+        ],
+        "max": [
+          0.04875,
+          0.064452,
+          0.0025
+        ]
+      },
+      "bbox_max_drift_m": 0.000078
+    },
+    {
+      "link_name": "pelvis_contour_link",
+      "mesh_file": "pelvis_contour_link.obj",
+      "source_mesh_file": "meshes/pelvis_contour_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "torso",
+      "default_visible": false,
+      "in_calib_bundle": true,
+      "vertices": 904,
+      "triangles": 1800,
+      "source_triangles": 36102,
+      "file_bytes": 52437,
+      "bbox_m": {
+        "min": [
+          -0.057983,
+          -0.067761,
+          -0.152005
+        ],
+        "max": [
+          0.061431,
+          0.067776,
+          -0.027764
+        ]
+      },
+      "bbox_max_drift_m": 0.000145
+    },
+    {
+      "link_name": "waist_yaw_link",
+      "mesh_file": "waist_yaw_link_rev_1_0.obj",
+      "source_mesh_file": "meshes/waist_yaw_link_rev_1_0.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "torso",
+      "default_visible": false,
+      "in_calib_bundle": true,
+      "vertices": 3016,
+      "triangles": 6870,
+      "source_triangles": 12398,
+      "file_bytes": 194030,
+      "bbox_m": {
+        "min": [
+          -0.0425,
+          -0.042469,
+          -0.000201
+        ],
+        "max": [
+          0.042369,
+          0.042462,
+          0.054
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "waist_roll_link",
+      "mesh_file": "waist_roll_link_rev_1_0.obj",
+      "source_mesh_file": "meshes/waist_roll_link_rev_1_0.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "torso",
+      "default_visible": false,
+      "in_calib_bundle": true,
+      "vertices": 450,
+      "triangles": 900,
+      "source_triangles": 1716,
+      "file_bytes": 25373,
+      "bbox_m": {
+        "min": [
+          -0.017001,
+          -0.010002,
+          -0.011993
+        ],
+        "max": [
+          0.017001,
+          0.010002,
+          0.011993
+        ]
+      },
+      "bbox_max_drift_m": 0
+    },
+    {
+      "link_name": "torso_link",
+      "mesh_file": "torso_link_rev_1_0.obj",
+      "source_mesh_file": "meshes/torso_link_rev_1_0.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "torso",
+      "default_visible": false,
+      "in_calib_bundle": true,
+      "vertices": 1572,
+      "triangles": 3180,
+      "source_triangles": 51410,
+      "file_bytes": 93583,
+      "bbox_m": {
+        "min": [
+          -0.065716,
+          -0.107713,
+          -0.008909
+        ],
+        "max": [
+          0.082905,
+          0.107585,
+          0.310275
+        ]
+      },
+      "bbox_max_drift_m": 0.001344
+    },
+    {
+      "link_name": "logo_link",
+      "mesh_file": "logo_link.obj",
+      "source_mesh_file": "meshes/logo_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "torso",
+      "default_visible": false,
+      "in_calib_bundle": true,
+      "vertices": 378,
+      "triangles": 700,
+      "source_triangles": 4866,
+      "file_bytes": 20588,
+      "bbox_m": {
+        "min": [
+          -0.072574,
+          -0.074508,
+          0.256979
+        ],
+        "max": [
+          0.076823,
+          0.07477,
+          0.286173
+        ]
+      },
+      "bbox_max_drift_m": 0.00003
+    },
+    {
+      "link_name": "head_link",
+      "mesh_file": "head_link.obj",
+      "source_mesh_file": "meshes/head_link.STL",
+      "visual_origin_xyz": [
+        0,
+        0,
+        0
+      ],
+      "visual_origin_rpy": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "part_group": "head",
+      "default_visible": false,
+      "in_calib_bundle": true,
+      "vertices": 700,
+      "triangles": 1400,
+      "source_triangles": 18654,
+      "file_bytes": 39795,
+      "bbox_m": {
+        "min": [
+          -0.066228,
+          -0.077775,
+          0.324826
+        ],
+        "max": [
+          0.073875,
+          0.077688,
+          0.530573
+        ]
+      },
+      "bbox_max_drift_m": 0.000129
+    }
+  ]
+}

@@ -10,8 +10,8 @@ public static class VoiceDuplexBetaBuilder
 {
     private const string DefaultApplicationIdentifier = "com.xrobotoolkit.client.multicam";
     private const string DefaultProductName = "XRoboToolkitMultiCam";
-    private const string DefaultVersionName = "1.1.2-beta.11";
-    private const int DefaultVersionCode = 12;
+    private const string DefaultVersionName = "1.2.0-urdf.3";
+    private const int DefaultVersionCode = 16;
     private const int TargetSdkApiLevel = 31;
 
     [MenuItem("Build/Voice Duplex Beta APK")]
@@ -45,6 +45,9 @@ public static class VoiceDuplexBetaBuilder
         PicoStreamPerformanceSelfTest.Run();
         RemoteRecordStatusSelfTest.Run();
         MultiCameraFloatingSelfTest.Run();
+        UrdfOverlaySelfTest.Run();
+        UrdfOverlayMeshSelfTest.Run();
+        UrdfOverlayOfflineValidator.Run();
 
         string applicationIdentifier = GetEnvironmentOrDefault(
             "XRBT_BETA_APP_ID",
@@ -91,6 +94,19 @@ public static class VoiceDuplexBetaBuilder
             BuildTargetGroup.Android
         );
         bool originalUseCustomKeystore = PlayerSettings.Android.useCustomKeystore;
+        string originalKeystoreName = PlayerSettings.Android.keystoreName;
+        string originalKeystorePass = PlayerSettings.Android.keystorePass;
+        string originalKeyaliasName = PlayerSettings.Android.keyaliasName;
+        string originalKeyaliasPass = PlayerSettings.Android.keyaliasPass;
+        string keystorePath = GetEnvironmentOrDefault("XRBT_KEYSTORE_PATH", string.Empty);
+        string keystorePass = ReadSecret("XRBT_KEYSTORE_PASS", "XRBT_KEYSTORE_PASS_FILE");
+        string keyAlias = GetEnvironmentOrDefault("XRBT_KEY_ALIAS", string.Empty);
+        bool useReleaseKeystore = !string.IsNullOrEmpty(keystorePath);
+        if (useReleaseKeystore && (!File.Exists(keystorePath) || string.IsNullOrEmpty(keystorePass) || string.IsNullOrEmpty(keyAlias)))
+        {
+            throw new BuildFailedException(
+                "XRBT_KEYSTORE_PATH requires an existing keystore plus XRBT_KEYSTORE_PASS(_FILE) and XRBT_KEY_ALIAS.");
+        }
         bool originalBuildAppBundle = EditorUserBuildSettings.buildAppBundle;
 
         try
@@ -109,7 +125,14 @@ public static class VoiceDuplexBetaBuilder
                 BuildTargetGroup.Android,
                 ScriptingImplementation.IL2CPP
             );
-            PlayerSettings.Android.useCustomKeystore = false;
+            PlayerSettings.Android.useCustomKeystore = useReleaseKeystore;
+            if (useReleaseKeystore)
+            {
+                PlayerSettings.Android.keystoreName = keystorePath;
+                PlayerSettings.Android.keystorePass = keystorePass;
+                PlayerSettings.Android.keyaliasName = keyAlias;
+                PlayerSettings.Android.keyaliasPass = keystorePass;
+            }
             EditorUserBuildSettings.buildAppBundle = false;
 
             Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
@@ -131,7 +154,7 @@ public static class VoiceDuplexBetaBuilder
             }
 
             Debug.Log(
-                $"VOICE_DUPLEX_BETA_APK={outputPath} development_build={developmentBuild}"
+                $"VOICE_DUPLEX_BETA_APK={outputPath} development_build={developmentBuild} release_keystore={useReleaseKeystore}"
             );
         }
         finally
@@ -148,6 +171,10 @@ public static class VoiceDuplexBetaBuilder
             PlayerSettings.Android.targetSdkVersion = originalTargetSdk;
             PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, originalBackend);
             PlayerSettings.Android.useCustomKeystore = originalUseCustomKeystore;
+            PlayerSettings.Android.keystoreName = originalKeystoreName;
+            PlayerSettings.Android.keystorePass = originalKeystorePass;
+            PlayerSettings.Android.keyaliasName = originalKeyaliasName;
+            PlayerSettings.Android.keyaliasPass = originalKeyaliasPass;
             EditorUserBuildSettings.buildAppBundle = originalBuildAppBundle;
             AssetDatabase.SaveAssets();
         }
@@ -165,6 +192,20 @@ public static class VoiceDuplexBetaBuilder
             )
             : configuredPath;
         return Path.GetFullPath(path);
+    }
+
+    private static string ReadSecret(string valueVariable, string fileVariable)
+    {
+        string value = Environment.GetEnvironmentVariable(valueVariable);
+        if (!string.IsNullOrEmpty(value))
+        {
+            return value.Trim();
+        }
+
+        string file = Environment.GetEnvironmentVariable(fileVariable);
+        return !string.IsNullOrWhiteSpace(file) && File.Exists(file.Trim())
+            ? File.ReadAllText(file.Trim()).Trim()
+            : string.Empty;
     }
 
     private static string GetEnvironmentOrDefault(string name, string fallback)
