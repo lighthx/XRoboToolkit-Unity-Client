@@ -62,6 +62,61 @@ public static class UrdfMeshOverlayTestKit
         return result;
     }
 
+    /// <summary>
+    /// Offline twin of UrdfJointMarkerGraphic: alpha-composites the joint markers (dark ring, #FFF500 disc, white core)
+    /// over a straight-alpha RGBA buffer (pixel [0] = bottom-left). Radii scale with the texture width exactly like the
+    /// UI layer scales with the displayed video rect (reference 800 px); 4x4 supersampled, clipped to each view rect.
+    /// </summary>
+    public static Color32[] WithJointMarkers(Color32[] overlay, int width, int height, System.Collections.Generic.IReadOnlyList<JointMarker> markers)
+    {
+        Color32[] px = (Color32[])overlay.Clone();
+        float scale = width / JointMarkerStyle.ReferenceWidthPx;
+        float[] radii = { JointMarkerStyle.OutlineRadiusPx * scale, JointMarkerStyle.FillRadiusPx * scale, JointMarkerStyle.CoreRadiusPx * scale };
+        Color[] colors = { JointMarkerStyle.OutlineColor, JointMarkerStyle.FillColor, JointMarkerStyle.CoreColor };
+        foreach (JointMarker m in markers)
+        {
+            float cx = m.Position.x * width, cy = m.Position.y * height;
+            float x0c = m.ClipRect.x * width, y0c = m.ClipRect.y * height, x1c = m.ClipRect.z * width, y1c = m.ClipRect.w * height;
+            for (int layer = 0; layer < 3; layer++)
+            {
+                float r = radii[layer];
+                int xs = Math.Max(0, (int)Math.Floor(cx - r)), xe = Math.Min(width - 1, (int)Math.Ceiling(cx + r));
+                int ys = Math.Max(0, (int)Math.Floor(cy - r)), ye = Math.Min(height - 1, (int)Math.Ceiling(cy + r));
+                for (int y = ys; y <= ye; y++)
+                {
+                    for (int x = xs; x <= xe; x++)
+                    {
+                        int inside = 0;
+                        for (int sy = 0; sy < 4; sy++)
+                        {
+                            for (int sx = 0; sx < 4; sx++)
+                            {
+                                float px0 = x + (sx + 0.5f) / 4f, py0 = y + (sy + 0.5f) / 4f;
+                                if (px0 < x0c || px0 > x1c || py0 < y0c || py0 > y1c)
+                                {
+                                    continue;
+                                }
+                                float dx = px0 - cx, dy = py0 - cy;
+                                inside += dx * dx + dy * dy <= r * r ? 1 : 0;
+                            }
+                        }
+                        if (inside == 0)
+                        {
+                            continue;
+                        }
+                        float a = colors[layer].a * inside / 16f;
+                        Color dst = px[y * width + x];
+                        float outA = a + dst.a * (1f - a);
+                        Color rgb = outA > 1e-6f ? (colors[layer] * a + dst * dst.a * (1f - a)) / outA : Color.clear;
+                        rgb.a = outA;
+                        px[y * width + x] = rgb;
+                    }
+                }
+            }
+        }
+        return px;
+    }
+
     public static string WritePng(Color32[] px, int width, int height, string directory, string fileName)
     {
         Texture2D tex = new Texture2D(width, height, TextureFormat.RGBA32, false);

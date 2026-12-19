@@ -48,6 +48,19 @@ arrives inside the existing H.264 video streams. No extra port is used.
      an invalid vertex is dropped, and nothing is drawn outside its own view's rect.
    - Pass 0 is a depth-only Z-prepass. Pass 1 is the shell (`ZWrite Off`, `ZTest Equal`, Fresnel rim and
      silhouette band), so each pixel shades only its nearest surface.
+   - High-contrast palette (since 1.2.0-urdf.3): `left_arm` and `left_gripper` use a fluorescent orange `#FF4500`
+     fill, `right_arm` and `right_gripper` a magenta `#FF00A8` fill. Fill alpha is 0.36 for arms and 0.40 for
+     grippers, with only mild shading (0.85–1.0), so the fill never looks grey. The outline is a sharp,
+     near-opaque (alpha 0.95) Fresnel rim: `#FF7A00`/`#FF9E2C` on the left and `#FF4FD0`/`#FF80DF` on the right.
+     Its shape comes from `_RimShape` = (band 0.58–0.74 in 1−|n·v|, Fresnel power 3, gain 0.55), and it
+     stays crisp over white floors, silver links and black Dex1 fingers.
+   - Active joint markers (`UrdfJointMarkerSet` + `UrdfJointMarkerGraphic`): every non-fixed joint whose
+     child link is in `left_arm`, `right_arm`, `left_gripper` or `right_gripper` gets a marker, 18 on G1 + Dex1.
+     `torso` and `head` joints never get one. Each marker sits at the joint origin, projected with the same
+     C# OpenCV model (4 cm near plane, 1.25× frustum, distortion-domain guards, image bounds, pixel-center
+     convention of the shader). It is drawn as a `#FFF500` disc with a white core and a dark ring, clipped
+     to its own view rect. The marker layer is the last child of the overlay, so it draws above the shell. It
+     has `raycastTarget=false` and shows and hides together with `URDF ON/OFF`.
    - The RT is rendered only when the displayed frame's SEI metadata, the bundle or the toggle changes.
      When the overlay is OFF the RT is released and nothing is rendered. The 2D skeleton remains as a
      fallback when there is no GPU, no mesh pack or no shader. It also hides `torso`/`head`/leg edges and

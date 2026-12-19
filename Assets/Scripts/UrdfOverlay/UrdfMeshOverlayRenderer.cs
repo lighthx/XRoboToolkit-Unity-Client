@@ -24,25 +24,34 @@ namespace XRoboToolkit.UrdfOverlay
         public const int ShellPassIndex = 1;
         public const double FarPlaneMeters = 6.0;
 
-        /// <summary>Shell colors per slot: left arm (teal-green), left gripper, right arm (blue-green), right gripper.</summary>
+        /// <summary>
+        /// High-contrast shell fill per slot (0 left arm, 1 left gripper, 2 right arm, 3 right gripper):
+        /// left side fluorescent orange #FF4500, right side vivid magenta #FF00A8. Fill alpha stays inside
+        /// 0.34-0.42 so the colour reads as a saturated translucent solid (never grey / white wash-out).
+        /// </summary>
         public static readonly Color[] ShellColors =
         {
-            new Color(0.10f, 0.95f, 0.72f, 0.17f),
-            new Color(0.25f, 1.00f, 0.80f, 0.22f),
-            new Color(0.05f, 0.72f, 1.00f, 0.17f),
-            new Color(0.25f, 0.85f, 1.00f, 0.22f),
+            new Color(1.000f, 0.271f, 0.000f, 0.36f), // left_arm      #FF4500
+            new Color(1.000f, 0.271f, 0.000f, 0.40f), // left_gripper  #FF4500 (slightly denser over black Dex1 fingers)
+            new Color(1.000f, 0.000f, 0.659f, 0.36f), // right_arm     #FF00A8
+            new Color(1.000f, 0.000f, 0.659f, 0.40f), // right_gripper #FF00A8
         };
 
+        /// <summary>Sharp near-opaque Fresnel outline per slot: #FF7A00 / #FF9E2C (left), #FF4FD0 / #FF80DF (right).</summary>
         public static readonly Color[] RimColors =
         {
-            new Color(0.55f, 1.00f, 0.88f, 0.95f),
-            new Color(0.75f, 1.00f, 0.92f, 0.98f),
-            new Color(0.50f, 0.90f, 1.00f, 0.95f),
-            new Color(0.75f, 0.94f, 1.00f, 0.98f),
+            new Color(1.000f, 0.478f, 0.000f, 0.95f), // #FF7A00
+            new Color(1.000f, 0.620f, 0.173f, 0.95f), // #FF9E2C
+            new Color(1.000f, 0.310f, 0.816f, 0.95f), // #FF4FD0
+            new Color(1.000f, 0.502f, 0.875f, 0.95f), // #FF80DF
         };
+
+        /// <summary>Fresnel edge shape: silhouette band start / end (in 1 - |n.v|), Fresnel power, Fresnel gain.</summary>
+        public static readonly Vector4 RimShape = new Vector4(0.58f, 0.74f, 3.0f, 0.55f);
 
         private static readonly int GhostColorId = Shader.PropertyToID("_GhostColor");
         private static readonly int RimColorId = Shader.PropertyToID("_RimColor");
+        private static readonly int RimShapeId = Shader.PropertyToID("_RimShape");
         private static readonly int IntrinsicsId = Shader.PropertyToID("_UrdfIntrinsics");
         private static readonly int ImageId = Shader.PropertyToID("_UrdfImage");
         private static readonly int RadialAId = Shader.PropertyToID("_UrdfRadialA");
@@ -97,6 +106,7 @@ namespace XRoboToolkit.UrdfOverlay
                 _blocks[i] = new MaterialPropertyBlock();
                 _blocks[i].SetColor(GhostColorId, ShellColors[i]);
                 _blocks[i].SetColor(RimColorId, RimColors[i]);
+                _blocks[i].SetVector(RimShapeId, RimShape);
             }
             int n = library.Items.Count;
             _matrices = new Matrix4x4[n];

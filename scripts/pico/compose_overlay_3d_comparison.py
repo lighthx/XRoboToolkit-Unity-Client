@@ -74,9 +74,10 @@ def main():
     d.text((20, 18), "Real G1 3D URDF Ghost Overlay (C# FK + UrdfGhostMesh OpenCV-distortion vertex shader) - Head SBS 12345",
            font=font(34), fill=FG)
     d.text((20, 66),
-           f"Groups: left/right arm + Dex1 grippers (torso/head never rendered) | 2-pass Z-prepass + ZTest Equal shell | "
-           f"{metrics['graphics_device']} | GPU vs C# projection agreement {n45['gpu_cpu_agreement'] * 100:.1f}% / "
-           f"{i45['gpu_cpu_agreement'] * 100:.1f}% | skeleton head-group (#76FF03) lines: "
+           f"L #FF4500 / R #FF00A8 shells + sharp Fresnel rim, #FFF500 joint markers "
+           f"({n45.get('joint_markers', 0)} / {i45.get('joint_markers', 0)}) | no torso/head | "
+           f"{metrics['graphics_device']} | GPU vs C# agreement {n45['gpu_cpu_agreement'] * 100:.1f}% / "
+           f"{i45['gpu_cpu_agreement'] * 100:.1f}% | head-group lines: "
            f"{n45['skeleton_head_group_lines']} / {i45['skeleton_head_group_lines']}",
            font=font(22), fill=SUB)
     for row, (variant, run, color) in enumerate((("NORMAL", n45, GREEN), ("INJECTED", i45, RED))):
@@ -137,7 +138,7 @@ def main():
         hit = run.get("finger_dark_pixel_hit") or {}
         fb = hit.get("motor_fallback", [0, 0])
         legacy = hit.get("finger_q0_legacy", [0, 0])
-        d.text((x, y + wh + 8), f"{run['calib_hash32']} agree {run['gpu_cpu_agreement'] * 100:.1f}%  meshes {run['meshes_drawn']}",
+        d.text((x, y + wh + 8), f"{run['calib_hash32']} agree {run['gpu_cpu_agreement'] * 100:.1f}%  meshes {run['meshes_drawn']}  joints {run.get('joint_markers', 0)}",
                font=font(18), fill=SUB)
         d.text((x, y + wh + 34), f"finger-on-black hit: fallback {fb[0] * 100:.0f}% / {fb[1] * 100:.0f}%  (q=0: {legacy[0] * 100:.0f}% / {legacy[1] * 100:.0f}%)",
                font=font(18), fill=SUB)

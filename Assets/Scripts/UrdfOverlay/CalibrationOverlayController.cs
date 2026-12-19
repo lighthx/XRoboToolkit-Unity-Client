@@ -24,6 +24,11 @@ public sealed class CalibrationOverlayController : MonoBehaviour
     public Image ToggleImage;
     /// <summary>Non-raycast RawImage (child of the overlay graphic, same rect as VideoImage) showing the 3D overlay RT.</summary>
     public RawImage MeshImage;
+    /// <summary>
+    /// Non-raycast active-joint marker layer (last child of the overlay graphic, drawn above MeshImage). Shown only
+    /// together with the 3D mesh overlay and only for left/right arm + gripper joints (never torso / head).
+    /// </summary>
+    public UrdfJointMarkerGraphic JointMarkers;
     /// <summary>Draw the 3D mesh overlay when available (skeleton lines are the fallback).</summary>
     public bool PreferMeshOverlay = true;
 
@@ -32,6 +37,8 @@ public sealed class CalibrationOverlayController : MonoBehaviour
 
     private readonly CalibrationOverlayBuilder _builder = new CalibrationOverlayBuilder();
     private readonly OverlayFrame _frame = new OverlayFrame();
+    private readonly UrdfJointMarkerSet _markerSet = new UrdfJointMarkerSet();
+    private System.Collections.Generic.Dictionary<string, string> _markerLinkGroups;
     private int _lastMetaVersion = -1;
     private int _lastCacheGeneration = -1;
     private bool _lastEnabled;
@@ -44,6 +51,9 @@ public sealed class CalibrationOverlayController : MonoBehaviour
     public UrdfMeshOverlayRenderer MeshRenderer => _meshRenderer;
     /// <summary>True when the last refresh drew the 3D mesh overlay (false: skeleton fallback or nothing).</summary>
     public bool LastDrewMesh { get; private set; }
+    /// <summary>Active joint markers drawn by the last refresh (0 when the 3D overlay is not shown).</summary>
+    public int LastMarkerCount { get; private set; }
+    public UrdfJointMarkerSet MarkerSet => _markerSet;
 
     private UrdfMeshOverlayRenderer _meshRenderer;
     private bool _meshInitFailed;
@@ -110,6 +120,7 @@ public sealed class CalibrationOverlayController : MonoBehaviour
     {
         _meshRenderer?.Dispose();
         _meshRenderer = null;
+        _markerLinkGroups = null;
         if (_subscribed)
         {
             SkeletonEnabledChanged -= HandleSkeletonEnabledChanged;
@@ -180,6 +191,7 @@ public sealed class CalibrationOverlayController : MonoBehaviour
         LastResult = Evaluate(meta, cache, port, _builder, _frame, out string badge);
         LastBadge = badge;
         LastDrewMesh = false;
+        LastMarkerCount = 0;
         if (BadgeLabel != null)
         {
             BadgeLabel.text = badge;
@@ -197,6 +209,7 @@ public sealed class CalibrationOverlayController : MonoBehaviour
                 MeshImage.enabled = true;
                 LastDrewMesh = true;
                 Overlay?.ClearFrame();
+                UpdateJointMarkers(port);
                 return;
             }
             // No renderable view for the mesh path: rebuild the skeleton fallback for this frame.
@@ -217,6 +230,22 @@ public sealed class CalibrationOverlayController : MonoBehaviour
                 Overlay.ClearFrame();
             }
         }
+    }
+
+    /// <summary>Projects the active arm / gripper joints (same FK + OpenCV model + clipping as the shell) into the marker layer.</summary>
+    private void UpdateJointMarkers(int port)
+    {
+        if (JointMarkers == null)
+        {
+            return;
+        }
+        if (_markerLinkGroups == null)
+        {
+            _markerLinkGroups = UrdfJointMarkerSet.LinkGroupsFrom(_meshRenderer.Library);
+        }
+        _markerSet.Bind(_builder.Bundle, _markerLinkGroups);
+        LastMarkerCount = _markerSet.Build(_builder, _builder.Bundle?.FindCamera(port));
+        JointMarkers.SetMarkers(_markerSet.Markers);
     }
 
     private bool EnsureMeshRenderer()
@@ -241,6 +270,7 @@ public sealed class CalibrationOverlayController : MonoBehaviour
     /// <summary>Hides the 3D overlay and frees its RT (toggle off / no video -> zero GPU cost).</summary>
     private void HideMesh()
     {
+        JointMarkers?.ClearMarkers();
         if (MeshImage != null && (MeshImage.enabled || MeshImage.texture != null))
         {
             MeshImage.enabled = false;

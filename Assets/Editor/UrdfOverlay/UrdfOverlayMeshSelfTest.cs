@@ -35,12 +35,14 @@ public static class UrdfOverlayMeshSelfTest
             int assets = RunMeshAssetTests();
             int dex1 = RunDex1Tests();
             int filter = RunFilterAndGuardTests();
+            int style = RunStyleAndJointMarkerTests();
             int gpu = RunGpuTests(out string gpuNote);
             Debug.Log($"URDF_OVERLAY_MESH_ASSETS_SELF_TEST=PASS checks={assets}");
             Debug.Log($"URDF_OVERLAY_DEX1_SELF_TEST=PASS checks={dex1}");
             Debug.Log($"URDF_OVERLAY_FILTER_GUARD_SELF_TEST=PASS checks={filter}");
+            Debug.Log($"URDF_OVERLAY_STYLE_JOINT_MARKER_SELF_TEST=PASS checks={style}");
             Debug.Log($"URDF_OVERLAY_GPU_SHADER_SELF_TEST={(gpu > 0 ? "PASS" : "SKIPPED")} checks={gpu} {gpuNote}");
-            Debug.Log($"URDF_OVERLAY_MESH_SELF_TEST=PASS checks={assets + dex1 + filter + gpu}");
+            Debug.Log($"URDF_OVERLAY_MESH_SELF_TEST=PASS checks={assets + dex1 + filter + style + gpu}");
         }
         catch (Exception exception)
         {
@@ -284,6 +286,134 @@ public static class UrdfOverlayMeshSelfTest
     }
 
     // =====================================================================================
+    // High-contrast palette + active joint markers (CPU, also under -nographics)
+    // =====================================================================================
+
+    public static int RunStyleAndJointMarkerTests()
+    {
+        Counter t = new Counter("STYLE_MARKERS");
+
+        // Palette: left = fluorescent orange #FF4500, right = vivid magenta #FF00A8; sharp near-opaque rims.
+        string[] fills = { "#FF4500", "#FF4500", "#FF00A8", "#FF00A8" };
+        string[] rims = { "#FF7A00", "#FF9E2C", "#FF4FD0", "#FF80DF" };
+        t.Check(UrdfMeshOverlayRenderer.ShellColors.Length == 4 && UrdfMeshOverlayRenderer.RimColors.Length == 4, "4 color slots");
+        for (int i = 0; i < 4; i++)
+        {
+            Color fill = UrdfMeshOverlayRenderer.ShellColors[i], rim = UrdfMeshOverlayRenderer.RimColors[i];
+            t.Check(Same(fill, Hex(fills[i])), $"slot {i} fill {fills[i]}");
+            t.Check(fill.a >= 0.34f && fill.a <= 0.42f, $"slot {i} fill alpha {fill.a:F2} in [0.34, 0.42]");
+            t.Check(Same(rim, Hex(rims[i])), $"slot {i} rim {rims[i]}");
+            t.Check(rim.a >= 0.93f && rim.a <= 0.97f, $"slot {i} rim alpha {rim.a:F2} ~0.95 (near-opaque outline)");
+            Color.RGBToHSV(fill, out _, out float sat, out float val);
+            t.Check(sat > 0.99f && val > 0.99f, $"slot {i} fill fully saturated (s={sat:F2}, v={val:F2})");
+        }
+        t.Check(UrdfMeshGroups.ColorSlot(UrdfMeshGroups.LeftArm) == 0 && UrdfMeshGroups.ColorSlot(UrdfMeshGroups.LeftGripper) == 1 &&
+                UrdfMeshGroups.ColorSlot(UrdfMeshGroups.RightArm) == 2 && UrdfMeshGroups.ColorSlot(UrdfMeshGroups.RightGripper) == 3,
+            "left arm/gripper -> orange slots 0/1, right arm/gripper -> magenta slots 2/3");
+        Vector4 shape = UrdfMeshOverlayRenderer.RimShape;
+        t.Check(shape.x > 0.5f && shape.y > shape.x && shape.y - shape.x <= 0.2f && shape.z >= 2.5f,
+            $"Fresnel rim is sharp: narrow silhouette band [{shape.x:F2}, {shape.y:F2}], power {shape.z:F1}");
+        string source = File.ReadAllText(Path.Combine(Application.dataPath, "Resources", "UrdfOverlay", "UrdfGhostMesh.shader"));
+        t.Check(source.Contains("_RimShape") && source.Contains("pow(facing, _RimShape.z)") && source.Contains("smoothstep(_RimShape.x, _RimShape.y, facing)"),
+            "shader uses the tunable sharp Fresnel (_RimShape)");
+        t.Check(JointMarkerStyle.OutlineRadiusPx > JointMarkerStyle.FillRadiusPx && JointMarkerStyle.FillRadiusPx > JointMarkerStyle.CoreRadiusPx &&
+                JointMarkerStyle.CoreRadiusPx > 0f, "marker = dark ring > yellow disc > white core");
+        t.Check(Same(JointMarkerStyle.FillColor, Hex("#FFF500")) && JointMarkerStyle.FillColor.a == 1f && Same(JointMarkerStyle.CoreColor, Hex("#FFFFFF")),
+            "marker fill #FFF500 (opaque) + white core");
+        t.Check(JointMarkerStyle.OutlineColor.r < 0.1f && JointMarkerStyle.OutlineColor.a >= 0.85f, "marker outline dark and near-opaque");
+
+        // Active joint selection: arm + gripper groups only, never torso / head / legs / fixed joints.
+        CalibrationBundle bundle = LoadRealBundle();
+        float[] q = LoadRealFrame();
+        UrdfMeshManifest manifest = UrdfMeshManifest.Parse(Resources.Load<TextAsset>(UrdfMeshLibrary.ManifestResource).text);
+        Dictionary<string, string> groups = UrdfJointMarkerSet.LinkGroupsFrom(manifest);
+        t.Check(groups.ContainsValue(UrdfMeshGroups.Torso) && groups.ContainsValue(UrdfMeshGroups.Head), "full manifest map also lists torso/head links (must be rejected)");
+        UrdfJointMarkerSet set = new UrdfJointMarkerSet();
+        set.Bind(bundle, groups);
+        IReadOnlyList<UrdfJointMarkerSet.ActiveJoint> joints = set.Joints;
+        t.Check(joints.Count == 18, $"18 active joints (7 per arm + 2 Dex1 fingers per gripper), got {joints.Count}");
+        t.Check(joints.Count(j => j.Group == UrdfMeshGroups.LeftArm) == 7 && joints.Count(j => j.Group == UrdfMeshGroups.RightArm) == 7,
+            "7 arm joints per side");
+        t.Check(joints.Count(j => j.Group == UrdfMeshGroups.LeftGripper) == 2 && joints.Count(j => j.Group == UrdfMeshGroups.RightGripper) == 2,
+            "2 finger joints per gripper (finger_joint_1 + mimic finger_joint_2)");
+        t.Check(joints.All(j => UrdfJointMarkerSet.IsMarkerGroup(j.Group) && j.Slot == UrdfMeshGroups.ColorSlot(j.Group)), "only left/right arm + gripper groups");
+        t.Check(joints.All(j => !j.JointName.StartsWith("waist", StringComparison.Ordinal) && !j.JointName.Contains("hip") &&
+                                !j.JointName.Contains("knee") && !j.JointName.Contains("ankle") && !j.JointName.StartsWith("head", StringComparison.Ordinal)),
+            "no waist / torso / head / leg joints");
+        Dictionary<string, UrdfJointDef> byName = bundle.Joints.ToDictionary(j => j.Name, j => j);
+        t.Check(joints.All(j => !string.Equals(byName[j.JointName].Type, "fixed", StringComparison.OrdinalIgnoreCase)), "only non-fixed (active) joints");
+        t.Check(!UrdfJointMarkerSet.IsMarkerGroup(UrdfMeshGroups.Torso) && !UrdfJointMarkerSet.IsMarkerGroup(UrdfMeshGroups.Head) &&
+                !UrdfJointMarkerSet.IsMarkerGroup(null), "torso/head are never marker groups");
+
+        // Projection: exact C# OpenCV model of every view, near plane + guards, inside the image, inside the view rect.
+        CalibrationOverlayBuilder builder = new CalibrationOverlayBuilder { EmitSkeleton = false };
+        builder.SetBundle(bundle);
+        OverlayFrame frame = new OverlayFrame();
+        int total = 0;
+        foreach (int port in new[] { 12345, 12346, 12347 })
+        {
+            t.Check(builder.BuildWithPositions(port, q, frame) == OverlayBuildResult.Ok, $"{port}: FK built");
+            CameraDef cam = bundle.FindCamera(port);
+            int count = set.Build(builder, cam);
+            total += count;
+            t.Check(set.LastViewsRendered == cam.Views.Count, $"{port}: every view processed");
+            // Independent reference: every joint origin that projects inside its view image is marked, nothing else.
+            List<Vector2> expected = new List<Vector2>();
+            foreach (CameraViewDef view in cam.Views)
+            {
+                builder.TryGetModel(view, out CameraProjectionModel model);
+                builder.Kinematics.TryGetLinkPose(view.OpticalLink, out RigidTransform worldFromOptical);
+                RigidTransform cameraFromWorld = worldFromOptical.Inverse();
+                foreach (UrdfJointMarkerSet.ActiveJoint j in joints)
+                {
+                    builder.Kinematics.TryGetLinkPose(j.ChildLink, out RigidTransform pose);
+                    Vec3d pc = cameraFromWorld.TransformPoint(pose.Translation);
+                    if (pc.Z >= CameraProjectionModel.NearPlaneMeters && model.TryProjectOverlayPoint(pc, out double u, out double v) &&
+                        u >= 0 && v >= 0 && u <= model.Width - 1 && v <= model.Height - 1)
+                    {
+                        double xN = view.UvRect[0] + (u + 0.5) / view.Width * view.UvRect[2];
+                        double yN = view.UvRect[1] + (1.0 - (v + 0.5) / view.Height) * view.UvRect[3];
+                        expected.Add(new Vector2((float)xN, (float)yN));
+                    }
+                }
+            }
+            t.Check(count == expected.Count && count + set.LastRejected == joints.Count * cam.Views.Count,
+                $"{port}: {count} markers == C# reference {expected.Count} (rejected {set.LastRejected})");
+            foreach (Vector2 e in expected)
+            {
+                t.Check(set.Markers.Any(m => (m.Position - e).magnitude < 1e-6f), $"{port}: marker at reference {e}");
+            }
+            foreach (JointMarker m in set.Markers)
+            {
+                t.Check(m.Position.x >= m.ClipRect.x && m.Position.x <= m.ClipRect.z && m.Position.y >= m.ClipRect.y && m.Position.y <= m.ClipRect.w,
+                    $"{port}: marker inside its own view rect");
+                t.Check(m.Depth >= CameraProjectionModel.NearPlaneMeters && m.Slot >= 0 && m.Slot < 4, $"{port}: marker depth >= 4 cm, valid slot");
+            }
+            for (int i = 1; i < set.Markers.Count; i++)
+            {
+                t.Check(set.Markers[i - 1].Depth >= set.Markers[i].Depth, $"{port}: markers sorted far-to-near");
+            }
+        }
+        t.Check(total > 0, $"real G1 frame produces visible joint markers ({total})");
+
+        // Zero stray markers: joints behind / too close to the lens or far outside the frustum are rejected.
+        CameraViewDef headLeft = bundle.FindCamera(12345).Views[0];
+        builder.BuildWithPositions(12345, q, frame);
+        builder.TryGetModel(headLeft, out CameraProjectionModel headModel);
+        t.Check(!headModel.TryProjectOverlayPoint(new Vec3d(0, 0, 0.03), out _, out _), "joint 3 cm in front of the lens rejected");
+        t.Check(!headModel.TryProjectOverlayPoint(new Vec3d(0, 0, -0.5), out _, out _), "joint behind the camera rejected");
+        t.Check(!headModel.TryProjectOverlayPoint(new Vec3d(headModel.GuardX * 1.2, 0, 1), out _, out _), "joint outside the 1.25x frustum rejected");
+
+        // Unbound / no groups -> no markers; re-bind keeps the same selection.
+        UrdfJointMarkerSet empty = new UrdfJointMarkerSet();
+        empty.Bind(bundle, new Dictionary<string, string>());
+        t.Check(empty.Joints.Count == 0 && empty.Build(builder, bundle.FindCamera(12345)) == 0, "no link groups -> no markers");
+        set.Bind(bundle, groups);
+        t.Check(set.Joints.Count == 18, "re-bind to the same bundle is a no-op");
+        return t.Checks;
+    }
+
+    // =====================================================================================
     // GPU shader
     // =====================================================================================
 
@@ -354,6 +484,47 @@ public static class UrdfOverlayMeshSelfTest
         }
         t.Check(interior > 2000 && differing == 0, $"every front-shell pixel shaded exactly once: {differing}/{interior} interior pixels changed by hidden shells");
         t.Check(stacked.Count(p => p.a > 0) > frontOnly.Count(p => p.a > 0), "hidden shells still visible where they are not occluded");
+
+        // High-contrast shell on a smooth sphere: saturated translucent fill at the center, sharp near-opaque
+        // Fresnel outline only at the silhouette (orange for left slots, magenta for right slots).
+        foreach ((string group, int slot) in new[] { (UrdfMeshGroups.LeftArm, 0), (UrdfMeshGroups.RightGripper, 3) })
+        {
+            Color32[] sphere = RenderSynthetic(k1280, new double[0], "plumb_bob", 1280, 720, 0, new double[] { 0, 0, 1, 1 },
+                new[] { Sphere(new Vec3d(0, 0, 1.0), 0.1, 48, 32) }, out int spherePx, out _, out _, out _, group);
+            Color fillC = UrdfMeshOverlayRenderer.ShellColors[slot], rimC = UrdfMeshOverlayRenderer.RimColors[slot];
+            // Sphere center projects to (cx, cy) = (655.5, 352.25) -> RT pixel (655, 720 - 1 - 352).
+            Color32 c = sphere[(720 - 1 - 352) * 1280 + 655];
+            t.Check(Math.Abs(c.a - fillC.a * 255f) <= 4f, $"{group}: center fill alpha {c.a} ~ {fillC.a * 255f:F0} (0.34-0.42)");
+            t.Check(Math.Abs(c.r - fillC.r * 255f) <= 40f && Math.Abs(c.g - fillC.g * 255f * 0.92f) <= 30f && Math.Abs(c.b - fillC.b * 255f * 0.92f) <= 30f,
+                $"{group}: center colour saturated {c} vs {fillC}");
+            double radiusPx = 600 * 0.1 / Math.Sqrt(1 - 0.01);
+            int rimPx = 0, innerOpaque = 0;
+            for (int y = 0; y < 720; y++)
+            {
+                for (int x = 0; x < 1280; x++)
+                {
+                    Color32 p = sphere[y * 1280 + x];
+                    if (p.a < 220)
+                    {
+                        continue;
+                    }
+                    double r = Math.Sqrt((x + 0.5 - 656.0) * (x + 0.5 - 656.0) + (y + 0.5 - (720 - 352.75)) * (y + 0.5 - (720 - 352.75)));
+                    if (r >= 0.8 * radiusPx)
+                    {
+                        rimPx++;
+                    }
+                    else
+                    {
+                        innerOpaque++;
+                    }
+                }
+            }
+            t.Check(rimPx > 150 && innerOpaque == 0, $"{group}: near-opaque outline ({rimPx} px, alpha >= 220) only at the silhouette (inner {innerOpaque})");
+            Color32 edge = sphere[(720 - 1 - 352) * 1280 + 655 + (int)(radiusPx * 0.97)];
+            t.Check(edge.a >= 220 && Math.Abs(edge.r - rimC.r * 255f) <= 20f && Math.Abs(edge.g - rimC.g * 255f) <= 30f && Math.Abs(edge.b - rimC.b * 255f) <= 30f,
+                $"{group}: silhouette pixel {edge} ~ rim {rimC}");
+            t.Check(spherePx > 9000, $"{group}: sphere covered ({spherePx} px)");
+        }
 
         // Guards on the GPU: a triangle crossing behind the camera and one reaching into the fold-back zone draw nothing.
         UrdfMeshData behind = new UrdfMeshData { Name = "behind", Positions = new[] { -0.1f, 0f, 1f, 0.1f, 0f, 1f, 0.3f, 0.1f, -0.5f }, Indices = new[] { 0, 1, 2 } };
@@ -436,6 +607,33 @@ public static class UrdfOverlayMeshSelfTest
 
     private static double _maxCentroidErrorPx;
 
+    /// <summary>UV sphere with shared vertices (smooth normals after RecalculateNormals) in the camera optical frame.</summary>
+    private static UrdfMeshData Sphere(Vec3d center, double radius, int slices, int stacks)
+    {
+        List<float> pos = new List<float>();
+        List<int> idx = new List<int>();
+        for (int i = 0; i <= stacks; i++)
+        {
+            double phi = Math.PI * i / stacks;
+            for (int j = 0; j < slices; j++)
+            {
+                double th = 2 * Math.PI * j / slices;
+                pos.Add((float)(center.X + radius * Math.Sin(phi) * Math.Cos(th)));
+                pos.Add((float)(center.Y + radius * Math.Cos(phi)));
+                pos.Add((float)(center.Z + radius * Math.Sin(phi) * Math.Sin(th)));
+            }
+        }
+        for (int i = 0; i < stacks; i++)
+        {
+            for (int j = 0; j < slices; j++)
+            {
+                int a = i * slices + j, b = i * slices + (j + 1) % slices, c = (i + 1) * slices + j, e = (i + 1) * slices + (j + 1) % slices;
+                idx.AddRange(new[] { a, c, b, b, c, e });
+            }
+        }
+        return new UrdfMeshData { Name = "sphere", Positions = pos.ToArray(), Indices = idx.ToArray() };
+    }
+
     private static UrdfMeshData Quad(Vec3d center, double half)
     {
         float x0 = (float)(center.X - half), x1 = (float)(center.X + half), y0 = (float)(center.Y - half), y1 = (float)(center.Y + half), z = (float)center.Z;
@@ -507,7 +705,7 @@ public static class UrdfOverlayMeshSelfTest
 
     /// <summary>Renders meshes expressed directly in the camera optical frame through the production renderer + shader.</summary>
     private static Color32[] RenderSynthetic(double[] k, double[] d, string model, int w, int h, int rotation, double[] uvRect, UrdfMeshData[] meshes,
-        out int covered, out CameraProjectionModel cpuModel, out int rtW, out int rtH)
+        out int covered, out CameraProjectionModel cpuModel, out int rtW, out int rtH, string partGroup = UrdfMeshGroups.LeftGripper)
     {
         string fmt(double x) => x.ToString("R", CultureInfo.InvariantCulture);
         StringBuilder json = new StringBuilder();
@@ -517,7 +715,7 @@ public static class UrdfOverlayMeshSelfTest
         {
             meshes[i].Name = $"probe_{i}.obj";
             json.Append(i > 0 ? "," : string.Empty).Append($"{{\"name\":\"j{i}\",\"type\":\"fixed\",\"parent_link\":\"cam\",\"child_link\":\"probe_{i}\"}}");
-            manifest.Append(i > 0 ? "," : string.Empty).Append($"{{\"link_name\":\"probe_{i}\",\"mesh_file\":\"probe_{i}.obj\",\"part_group\":\"left_gripper\",\"default_visible\":true}}");
+            manifest.Append(i > 0 ? "," : string.Empty).Append($"{{\"link_name\":\"probe_{i}\",\"mesh_file\":\"probe_{i}.obj\",\"part_group\":\"{partGroup}\",\"default_visible\":true}}");
         }
         json.Append(",{\"name\":\"jopt\",\"type\":\"fixed\",\"parent_link\":\"cam\",\"child_link\":\"opt\"}");
         manifest.Append("]}");

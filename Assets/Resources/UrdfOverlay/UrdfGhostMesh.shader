@@ -14,14 +14,17 @@
 //
 // Pass 0: depth-only Z-prepass (ColorMask 0, ZWrite On, ZTest LEqual).
 // Pass 1: translucent shell (ZWrite Off, ZTest Equal) -> only the nearest surface of every pixel is
-//         shaded once (no stacked inner triangles), with Fresnel rim + crisp silhouette band.
+//         shaded once (no stacked inner triangles): saturated near-constant fill (no grey / white wash-out)
+//         + sharp, near-opaque Fresnel outline (high-power Fresnel + narrow silhouette band) so the contour
+//         stays crisp over white floors, silver arm links and black grippers alike.
 // Output is straight (non-premultiplied) RGBA so a default UI RawImage composites it over the video.
 Shader "XRoboToolkit/UrdfGhostMesh"
 {
     Properties
     {
-        _GhostColor ("Shell Color (rgb) / Alpha (a)", Color) = (0.1, 0.95, 0.75, 0.22)
-        _RimColor ("Rim Color (rgb) / Alpha (a)", Color) = (0.7, 1.0, 0.95, 0.92)
+        _GhostColor ("Shell Color (rgb) / Alpha (a)", Color) = (1.0, 0.271, 0.0, 0.38)
+        _RimColor ("Rim Color (rgb) / Alpha (a)", Color) = (1.0, 0.478, 0.0, 0.95)
+        _RimShape ("Rim: band start, band end, fresnel power, fresnel gain", Vector) = (0.58, 0.74, 3.0, 0.55)
     }
 
     SubShader
@@ -56,6 +59,7 @@ Shader "XRoboToolkit/UrdfGhostMesh"
 
         fixed4 _GhostColor;
         fixed4 _RimColor;
+        float4 _RimShape;
 
         struct appdata
         {
@@ -200,13 +204,15 @@ Shader "XRoboToolkit/UrdfGhostMesh"
             float3 toCam = normalize(i.toCam);
             float ndv = saturate(abs(dot(n, toCam)));
             float facing = 1.0 - ndv;
-            float fresnel = facing * facing;
-            // Crisp silhouette band where the surface turns away from the camera (outline of the shell).
-            float silhouette = smoothstep(0.55, 0.8, facing);
-            float3 body = _GhostColor.rgb * (0.55 + 0.45 * ndv);
-            float rimMix = saturate(fresnel * 0.9 + silhouette * 0.8);
+            // Sharp Fresnel: high power keeps the interior a clean saturated fill, the narrow smoothstep band
+            // turns the silhouette into a crisp, near-opaque outline.
+            float fresnel = pow(facing, _RimShape.z);
+            float silhouette = smoothstep(_RimShape.x, _RimShape.y, facing);
+            float rimMix = saturate(fresnel * _RimShape.w + silhouette);
+            // Mild shading only (0.85..1.0) so the fill never turns grey; colour stays fully saturated.
+            float3 body = _GhostColor.rgb * (0.85 + 0.15 * ndv);
             float3 rgb = lerp(body, _RimColor.rgb, rimMix);
-            float alpha = lerp(_GhostColor.a, _RimColor.a, saturate(fresnel * 0.6 + silhouette));
+            float alpha = lerp(_GhostColor.a, _RimColor.a, rimMix);
             return fixed4(rgb, alpha);
         }
         ENDCG

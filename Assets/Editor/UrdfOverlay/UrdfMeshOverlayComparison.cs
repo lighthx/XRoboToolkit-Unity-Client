@@ -151,7 +151,17 @@ public static class UrdfMeshOverlayComparison
             throw new InvalidOperationException($"{variant}:{port} base image {bw}x{bh} != overlay RT {rt.width}x{rt.height}");
         }
         string overlayPng = UrdfMeshOverlayTestKit.WritePng(overlay, rt.width, rt.height, outDir, $"{variant}_{port}_overlay_rgba.png");
-        string compositePng = UrdfMeshOverlayTestKit.WritePng(UrdfMeshOverlayTestKit.AlphaOver(background, overlay), rt.width, rt.height, outDir,
+        // Active arm / gripper joint markers (same C# FK + OpenCV projection + clipping as the headset UI layer).
+        UrdfJointMarkerSet markerSet = new UrdfJointMarkerSet();
+        markerSet.Bind(replay.Bundle, UrdfJointMarkerSet.LinkGroupsFrom(renderer.Library));
+        int markerCount = markerSet.Build(builder, replay.Bundle.FindCamera(port));
+        if (markerSet.Joints.Any(j => !UrdfJointMarkerSet.IsMarkerGroup(j.Group)))
+        {
+            throw new InvalidOperationException($"{variant}:{port} joint marker outside arm/gripper groups");
+        }
+        Color32[] overlayWithMarkers = UrdfMeshOverlayTestKit.WithJointMarkers(overlay, rt.width, rt.height, markerSet.Markers);
+        UrdfMeshOverlayTestKit.WritePng(overlayWithMarkers, rt.width, rt.height, outDir, $"{variant}_{port}_overlay_markers_rgba.png");
+        string compositePng = UrdfMeshOverlayTestKit.WritePng(UrdfMeshOverlayTestKit.AlphaOver(background, overlayWithMarkers), rt.width, rt.height, outDir,
             $"{variant}_{port}_composite.png");
 
         // GPU (vertex shader) vs CPU (CameraProjectionModel) agreement on every gripper / wrist vertex.
@@ -254,7 +264,7 @@ public static class UrdfMeshOverlayComparison
         {
             throw new InvalidOperationException($"{variant}:{port} skeleton fallback still draws {headGroupLines} head-group (#76FF03) lines");
         }
-        summary += $"[{variant}:{port} meshes={renderer.LastMeshesDrawn} culled={renderer.LastMeshesCulled} tris={renderer.LastTrianglesDrawn} " +
+        summary += $"[{variant}:{port} meshes={renderer.LastMeshesDrawn} culled={renderer.LastMeshesCulled} tris={renderer.LastTrianglesDrawn} markers={markerCount} " +
                    $"agree={agreement:P1} cover={coverage}px] ";
         return "    {" +
                $"\"variant\": {OverlayJson.Escape(variant)}, \"port\": {port}, \"badge\": {OverlayJson.Escape(badge)}, " +
@@ -262,6 +272,7 @@ public static class UrdfMeshOverlayComparison
                $"\"access_units\": {replay.AccessUnits}, \"valid_joint_frames\": {replay.ValidJointFrames}, " +
                $"\"views\": [{string.Join(", ", viewStats)}], \"rt\": [{rt.width}, {rt.height}], \"msaa\": {rt.antiAliasing}, " +
                $"\"meshes_drawn\": {renderer.LastMeshesDrawn}, \"meshes_culled\": {renderer.LastMeshesCulled}, \"triangles_drawn\": {renderer.LastTrianglesDrawn}, " +
+               $"\"joint_markers\": {markerCount}, \"joint_marker_candidates\": {markerSet.Joints.Count}, \"joint_markers_rejected\": {markerSet.LastRejected}, " +
                $"\"coverage_px\": {coverage}, \"cpu_projected_vertices\": {projected}, \"gpu_covered_vertices\": {covered}, \"gpu_cpu_agreement\": {F(agreement)}, " +
                $"\"dex1_motor_rad\": [{F(lm >= 0 ? q[lm] : double.NaN)}, {F(rm >= 0 ? q[rm] : double.NaN)}], " +
                $"\"dex1_finger_m\": [{F(leftFinger)}, {F(rightFinger)}], \"left_finger_joint_2_m\": {F(leftFinger2)}, " +

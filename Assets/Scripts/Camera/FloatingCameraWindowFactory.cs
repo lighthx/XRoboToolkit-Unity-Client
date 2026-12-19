@@ -796,6 +796,13 @@ public static class FloatingCameraWindowFactory
         meshOverlayImage.texture = null;
         meshOverlayImage.enabled = false;
 
+        // Active arm / gripper joint markers: last child of the overlay -> drawn above the 3D shell; never a
+        // raycast target (dragging the window through the video keeps working).
+        GameObject jointMarkerObj = CreateUiObject("UrdfJointMarkers", overlayObj.transform);
+        StretchFill(jointMarkerObj.GetComponent<RectTransform>());
+        UrdfJointMarkerGraphic jointMarkerGraphic = jointMarkerObj.AddComponent<UrdfJointMarkerGraphic>();
+        jointMarkerGraphic.raycastTarget = false;
+
         // Opaque No-Signal placeholder shown when waiting or after stream timeout/disconnect
         // so operators are never misled by a frozen stale frame.
         GameObject noSignalObj = CreateUiObject("NoSignalOverlay", videoViewportObj.transform);
@@ -1029,6 +1036,7 @@ public static class FloatingCameraWindowFactory
         overlayController.Window = window;
         overlayController.Overlay = overlayGraphic;
         overlayController.MeshImage = meshOverlayImage;
+        overlayController.JointMarkers = jointMarkerGraphic;
         overlayController.BadgeLabel = calibBadgeText;
         overlayController.ToggleLabel = skeletonBtnTxt;
         overlayController.ToggleImage = skeletonBtnImg;

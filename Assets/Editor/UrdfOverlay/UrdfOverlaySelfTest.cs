@@ -646,11 +646,28 @@ public static class UrdfOverlaySelfTest
                     (controller.LastDrewMesh ? meshImage.enabled && meshImage.texture != null && graphic.LineCount == 0 : graphic.LineCount > 0),
                 $"overlay drawn once bundle for frame hash is cached ({(controller.LastDrewMesh ? "3D mesh" : "skeleton fallback")})");
             t.Check(controller.LastDrewMesh == UrdfMeshOverlayTestKit.HasGpu, "3D mesh path used whenever a GPU is present (skeleton only as fallback)");
+            UrdfJointMarkerGraphic markers = overlayT.Find("UrdfJointMarkers")?.GetComponent<UrdfJointMarkerGraphic>();
+            t.Check(markers != null && controller.JointMarkers == markers && !markers.raycastTarget && !markers.Raycast(Vector2.zero, null),
+                "joint marker layer is a non-raycast child of the overlay");
+            t.Check(markers.transform.GetSiblingIndex() > meshImage.transform.GetSiblingIndex() && markers.transform.GetSiblingIndex() == overlayT.childCount - 1,
+                "joint markers drawn above the 3D shell (last overlay child)");
+            t.Check(markers.GetComponent<FloatingWindowPointerDragger>() == null, "joint marker layer has no drag handler");
+            t.Check(controller.LastMarkerCount == markers.MarkerCount && (controller.LastDrewMesh || markers.MarkerCount == 0),
+                $"markers follow the 3D overlay ({markers.MarkerCount} drawn)");
+            t.Check(controller.MarkerSet.Joints.All(j => UrdfJointMarkerSet.IsMarkerGroup(j.Group)), "only arm / gripper joints marked (no torso / head)");
+            if (controller.LastDrewMesh)
+            {
+                t.Check(markers.MarkerCount > 0 && controller.MarkerSet.Joints.All(j => j.JointName != "waist_yaw_joint" && j.JointName != "head_pitch_joint"),
+                    "sample frame: arm joints marked, waist / head joints never");
+            }
             t.Check(badge.text == "run-3aeb9ca7 · PASS", $"badge shows version and verdict (got '{badge.text}')");
             controller.Refresh(meta, cache, 12345, false);
             t.Check(graphic.LineCount == 0 && badge.text == "run-3aeb9ca7 · PASS", "skeleton off hides overlay but keeps badge");
             t.Check(!meshImage.enabled && meshImage.texture == null && (controller.MeshRenderer == null || controller.MeshRenderer.Target == null),
                 "URDF OFF: 3D overlay hidden and its RenderTexture released (zero rendering cost)");
+            t.Check(markers.MarkerCount == 0 && controller.LastMarkerCount == 0, "URDF OFF: joint markers hidden together with the shell");
+            controller.Refresh(meta, cache, 12345, true);
+            t.Check(markers.MarkerCount == controller.LastMarkerCount && (!controller.LastDrewMesh || markers.MarkerCount > 0), "URDF ON again: joint markers back");
             FrameJointMeta cleared = new FrameJointMeta(true, 1, 0x01, 12345, 0u, 11, 0, 0, pose, 11);
             controller.Refresh(cleared, cache, 12345, true);
             t.Check(graphic.LineCount == 0 && badge.text == CalibrationOverlayController.BadgeNotAvailable, "calib_available=0 & hash=0 clears overlay -> 'Calib: N/A'");
