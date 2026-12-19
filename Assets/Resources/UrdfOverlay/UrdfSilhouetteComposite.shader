@@ -33,10 +33,33 @@ Shader "XRoboToolkit/UrdfSilhouetteComposite"
             Blend One Zero
 
             CGPROGRAM
-            #pragma vertex vert_img
+            #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.0
             #include "UnityCG.cginc"
+
+            // Own vertex stage instead of UnityCG's image-effect helper (its half-precision uv becomes "mediump vec2" in GLSL ES
+            // 3.00, which on Adreno rounds the 2560 px SBS mid line (u = 0.5001953125 -> 0.5) into the left eye and
+            // collapses right-eye columns onto repeated uv steps). A float2 varying is emitted as highp.
+            struct appdata
+            {
+                float4 vertex : POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            struct v2f
+            {
+                float4 pos : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            v2f vert(appdata v)
+            {
+                v2f o;
+                o.pos = UnityObjectToClipPos(v.vertex);
+                o.uv = v.uv;
+                return o;
+            }
 
             sampler2D _MainTex;
             float4 _MainTex_TexelSize;
@@ -73,23 +96,32 @@ Shader "XRoboToolkit/UrdfSilhouetteComposite"
                 }
             }
 
+            // Pixel -> view: y inclusive; x half-open [xMin, xMax) when several views share the texture, so the SBS mid
+            // line belongs to exactly one eye (single view: inclusive).
+            bool InView(float2 uv, float4 r, bool multi)
+            {
+                bool inX = uv.x >= r.x && (multi ? uv.x < r.z : uv.x <= r.z);
+                return inX && uv.y >= r.y && uv.y <= r.w;
+            }
+
             fixed4 Transparent()
             {
                 // Dark rgb under alpha 0 keeps mip / bilinear minification fringes on the shadow side.
                 return fixed4(_UrdfShadowColor.rgb, 0.0);
             }
 
-            fixed4 frag(v2f_img i) : SV_Target
+            fixed4 frag(v2f i) : SV_Target
             {
                 float2 uv = i.uv;
+                bool multi = _UrdfSilhouette.w > 1.5;
                 float4 rect = _UrdfViewRect0;
-                if (_UrdfSilhouette.w > 1.5 && !(uv.x >= rect.x && uv.x <= rect.z && uv.y >= rect.y && uv.y <= rect.w))
+                if (!InView(uv, rect, multi))
                 {
+                    if (!multi || !InView(uv, _UrdfViewRect1, multi))
+                    {
+                        return Transparent();
+                    }
                     rect = _UrdfViewRect1;
-                }
-                if (!(uv.x >= rect.x && uv.x <= rect.z && uv.y >= rect.y && uv.y <= rect.w))
-                {
-                    return Transparent();
                 }
                 float2 texel = _MainTex_TexelSize.xy;
                 float4 clampRect = float4(rect.xy + 0.5 * texel, rect.zw - 0.5 * texel);

@@ -339,6 +339,11 @@ public static class UrdfOverlayMeshSelfTest
         t.Check(compSource.Contains("Name \"URDF_SILHOUETTE\"") && compSource.Contains("clamp(uv, clampRect.xy, clampRect.zw)") &&
                 compSource.Contains("smoothstep(") && compSource.Contains("ZTest Always"),
             "composite shader: per-view clamped neighborhood, smoothstep anti-aliasing");
+        t.Check(!compSource.Contains("vert_img") && !compSource.Contains("v2f_img") && compSource.Contains("#pragma vertex vert\n") &&
+                compSource.Contains("float2 uv : TEXCOORD0;") && !compSource.Contains("half2 uv"),
+            "composite shader: own vertex stage with a float2 (GLES highp) uv varying, never UnityCG vert_img / v2f_img (mediump half2 uv)");
+        t.Check(compSource.Contains("multi ? uv.x < r.z : uv.x <= r.z"),
+            "composite shader: multi-view x test is half-open [xMin, xMax) so the SBS mid line belongs to one eye only");
 
         // Layer 3 style: thin translucent centerline, layered markers (dark ring > saturated disc > fine white dot).
         t.Check(UrdfOverlayStyle.CenterlineWidthUnits >= 1.5f && UrdfOverlayStyle.CenterlineWidthUnits <= 2.0f &&
