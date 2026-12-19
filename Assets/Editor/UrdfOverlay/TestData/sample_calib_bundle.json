@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "available": true,
+  "reason": "",
+  "calib_sha256": "785634129af1c3d27e6b5a4f3c2d1e0f00112233445566778899aabbccddeeff",
+  "calib_hash32": 305419896,
+  "calib_version": "run-3aeb9ca7",
+  "updated_at": "2026-12-19T01:00:00Z",
+  "verify_verdict": "pass",
+  "robot_id": "offline-bench-arm",
+  "calib_dir": "/data/calib/active",
+  "root_link": "pelvis",
+  "sei_joint_names": [
+    "waist_yaw_joint", "head_pitch_joint",
+    "left_shoulder_pitch_joint", "left_elbow_joint", "left_wrist_yaw_joint",
+    "right_shoulder_pitch_joint", "right_elbow_joint", "right_wrist_yaw_joint",
+    "left_gripper_joint", "right_wrist_roll_joint"
+  ],
+  "joints": [
+    {"name": "waist_yaw_joint", "type": "revolute", "parent_link": "pelvis", "child_link": "torso_link",
+     "origin_xyz": [0.0, 0.0, 0.1], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 0},
+    {"name": "head_pitch_joint", "type": "revolute", "parent_link": "torso_link", "child_link": "head_link",
+     "origin_xyz": [0.0, 0.0, 0.45], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 1},
+    {"name": "head_camera_joint", "type": "fixed", "parent_link": "head_link", "child_link": "head_camera_link",
+     "origin_xyz": [0.08, 0.03, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": -1},
+    {"name": "calibrated_head_optical_joint", "type": "fixed", "parent_link": "head_camera_link", "child_link": "calibrated_head_optical",
+     "origin_xyz": [0.0, 0.0, 0.0], "origin_rpy": [-1.5707963267948966, 0.0, -1.5707963267948966], "axis": [1.0, 0.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": -1},
+    {"name": "calibrated_head_right_optical_joint", "type": "fixed", "parent_link": "calibrated_head_optical", "child_link": "calibrated_head_right_optical",
+     "origin_xyz": [0.06, 0.0, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": -1},
+    {"name": "left_shoulder_pitch_joint", "type": "revolute", "parent_link": "torso_link", "child_link": "left_shoulder_pitch_link",
+     "origin_xyz": [0.0, 0.18, 0.3], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 2},
+    {"name": "left_elbow_joint", "type": "revolute", "parent_link": "left_shoulder_pitch_link", "child_link": "left_elbow_link",
+     "origin_xyz": [0.25, 0.0, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 3},
+    {"name": "left_wrist_yaw_joint", "type": "revolute", "parent_link": "left_elbow_link", "child_link": "left_wrist_yaw_link",
+     "origin_xyz": [0.25, 0.0, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 4},
+    {"name": "left_gripper_joint", "type": "prismatic", "parent_link": "left_wrist_yaw_link", "child_link": "left_finger_link",
+     "origin_xyz": [0.1, 0.02, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 8},
+    {"name": "left_gripper_mirror_joint", "type": "prismatic", "parent_link": "left_wrist_yaw_link", "child_link": "left_finger_mirror_link",
+     "origin_xyz": [0.1, -0.02, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0],
+     "mimic_joint": "left_gripper_joint", "mimic_multiplier": -1.0, "mimic_offset": 0.0, "sei_index": -1},
+    {"name": "left_wrist_camera_joint", "type": "fixed", "parent_link": "left_wrist_yaw_link", "child_link": "calibrated_left_wrist_optical",
+     "origin_xyz": [0.02, 0.0, 0.05], "origin_rpy": [-1.5707963267948966, 0.0, -1.5707963267948966], "axis": [1.0, 0.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": -1},
+    {"name": "right_shoulder_pitch_joint", "type": "revolute", "parent_link": "torso_link", "child_link": "right_shoulder_pitch_link",
+     "origin_xyz": [0.0, -0.18, 0.3], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 5},
+    {"name": "right_elbow_joint", "type": "revolute", "parent_link": "right_shoulder_pitch_link", "child_link": "right_elbow_link",
+     "origin_xyz": [0.25, 0.0, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 1.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 6},
+    {"name": "right_wrist_yaw_joint", "type": "revolute", "parent_link": "right_elbow_link", "child_link": "right_wrist_yaw_link",
+     "origin_xyz": [0.25, 0.0, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 7},
+    {"name": "right_wrist_roll_joint", "type": "continuous", "parent_link": "right_wrist_yaw_link", "child_link": "right_wrist_roll_link",
+     "origin_xyz": [0.05, 0.0, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": 9},
+    {"name": "right_finger_joint", "type": "fixed", "parent_link": "right_wrist_roll_link", "child_link": "right_finger_link",
+     "origin_xyz": [0.08, 0.0, 0.0], "origin_rpy": [0.0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": -1},
+    {"name": "right_wrist_camera_joint", "type": "fixed", "parent_link": "right_wrist_yaw_link", "child_link": "calibrated_right_wrist_optical",
+     "origin_xyz": [0.02, 0.0, 0.05], "origin_rpy": [-1.5707963267948966, 0.0, -1.5707963267948966], "axis": [1.0, 0.0, 0.0],
+     "mimic_joint": "", "mimic_multiplier": 1.0, "mimic_offset": 0.0, "sei_index": -1}
+  ],
+  "skeleton_edges": [
+    {"from_link": "pelvis", "to_link": "torso_link", "group": "torso", "color": "#FFD60A"},
+    {"from_link": "torso_link", "to_link": "left_shoulder_pitch_link", "group": "left_arm", "color": "#00E5FF"},
+    {"from_link": "left_shoulder_pitch_link", "to_link": "left_elbow_link", "group": "left_arm", "color": "#00E5FF"},
+    {"from_link": "left_elbow_link", "to_link": "left_wrist_yaw_link", "group": "left_arm", "color": "#00E5FF"},
+    {"from_link": "left_wrist_yaw_link", "to_link": "left_finger_link", "group": "left_hand", "color": "#64D2FF"},
+    {"from_link": "left_wrist_yaw_link", "to_link": "left_finger_mirror_link", "group": "left_hand", "color": "#64D2FF"},
+    {"from_link": "torso_link", "to_link": "right_shoulder_pitch_link", "group": "right_arm", "color": "#FF375F"},
+    {"from_link": "right_shoulder_pitch_link", "to_link": "right_elbow_link", "group": "right_arm", "color": "#FF375F"},
+    {"from_link": "right_elbow_link", "to_link": "right_wrist_yaw_link", "group": "right_arm", "color": "#FF375F"},
+    {"from_link": "right_wrist_yaw_link", "to_link": "right_finger_link", "group": "right_hand", "color": "#FF9F0A"}
+  ],
+  "axis_links": ["left_wrist_yaw_link", "right_wrist_yaw_link"],
+  "cameras": [
+    {
+      "port": 12345, "camera_id": "head_stereo", "stereo_sbs": true,
+      "views": [
+        {"eye": "left", "camera_id": "head_left", "uv_rect": [0.0, 0.0, 0.5, 1.0], "optical_link": "calibrated_head_optical",
+         "width": 1280, "height": 720, "K": [610.0, 0.0, 640.0, 0.0, 610.0, 360.0, 0.0, 0.0, 1.0],
+         "D": [-0.05, 0.01, 0.0005, -0.0003, 0.0], "distortion_model": "plumb_bob", "image_rotation": 0, "time_offset_ms": 0.0},
+        {"eye": "right", "camera_id": "head_right", "uv_rect": [0.5, 0.0, 0.5, 1.0], "optical_link": "calibrated_head_right_optical",
+         "width": 1280, "height": 720, "K": [612.0, 0.0, 638.0, 0.0, 612.0, 362.0, 0.0, 0.0, 1.0],
+         "D": [-0.04, 0.008, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0], "distortion_model": "rational_polynomial", "image_rotation": 0, "time_offset_ms": 0.0}
+      ]
+    },
+    {
+      "port": 12346, "camera_id": "left_wrist", "stereo_sbs": false,
+      "views": [
+        {"eye": "mono", "camera_id": "left_wrist", "uv_rect": [0.0, 0.0, 1.0, 1.0], "optical_link": "calibrated_left_wrist_optical",
+         "width": 640, "height": 480, "K": [280.0, 0.0, 320.0, 0.0, 280.0, 240.0, 0.0, 0.0, 1.0],
+         "D": [0.05, -0.01, 0.002, -0.0005], "distortion_model": "equidistant", "image_rotation": 0, "time_offset_ms": 0.0}
+      ]
+    },
+    {
+      "port": 12347, "camera_id": "right_wrist", "stereo_sbs": false,
+      "views": [
+        {"eye": "mono", "camera_id": "right_wrist", "uv_rect": [0.0, 0.0, 1.0, 1.0], "optical_link": "calibrated_right_wrist_optical",
+         "width": 640, "height": 480, "K": [300.0, 0.0, 320.0, 0.0, 300.0, 240.0, 0.0, 0.0, 1.0],
+         "D": [0.0, 0.0, 0.0, 0.0], "distortion_model": "plumb_bob", "image_rotation": 180, "time_offset_ms": 0.0}
+      ]
+    }
+  ]
+}

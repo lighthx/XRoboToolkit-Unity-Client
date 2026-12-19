@@ -508,6 +508,10 @@ public static class FloatingCameraWindowFactory
     public const float GrabHandleOffsetBelowCardPx = 28f;
     public const float OuterBorderThicknessPx = SpatialUiStyle.SharpBorderThicknessPx;
 
+    public const float CalibBarWidthPx = 292f;
+    public const float CalibBarHeightPx = 40f;
+    public const float CalibBarGapBelowCardPx = 8f;
+
     private const float HeaderButtonsZoneWidthPx = 384f;
     private const float ScaleStep = 0.2f;
 
@@ -771,6 +775,15 @@ public static class FloatingCameraWindowFactory
         FloatingWindowPointerDragger videoDragger = AttachDragger(videoObj, root.transform, grab, visualState);
         AttachHoverRelay(videoObj, visualState);
 
+        // Non-interactive URDF calibration overlay: sibling of VideoImage that mirrors its
+        // aspect-fit rect exactly (0 crop, 0 offset) and never intercepts raycasts.
+        GameObject overlayObj = CreateUiObject("CalibrationOverlay", videoViewportObj.transform);
+        StretchFill(overlayObj.GetComponent<RectTransform>());
+        CalibrationOverlayGraphic overlayGraphic = overlayObj.AddComponent<CalibrationOverlayGraphic>();
+        overlayGraphic.raycastTarget = false;
+        overlayGraphic.TrackedVideoRect = videoObj.GetComponent<RectTransform>();
+        overlayGraphic.SyncToTrackedRect();
+
         // Opaque No-Signal placeholder shown when waiting or after stream timeout/disconnect
         // so operators are never misled by a frozen stale frame.
         GameObject noSignalObj = CreateUiObject("NoSignalOverlay", videoViewportObj.transform);
@@ -834,6 +847,36 @@ public static class FloatingCameraWindowFactory
         handlePillImg.color = SpatialUiStyle.HandleIdleColor;
         handlePillImg.raycastTarget = false;
         visualState.GrabHandlePillImage = handlePillImg;
+
+        // External calibration bar strictly below the card (outside Frame/VideoViewport, left of the
+        // grab handle): [URDF ON/OFF] toggle + calibration version / verify badge.
+        GameObject calibBarObj = CreateUiObject("CalibBar", canvasObj.transform);
+        RectTransform calibBarRect = calibBarObj.GetComponent<RectTransform>();
+        calibBarRect.anchorMin = new Vector2(0f, 0f);
+        calibBarRect.anchorMax = new Vector2(0f, 0f);
+        calibBarRect.pivot = new Vector2(0f, 1f);
+        calibBarRect.anchoredPosition = new Vector2(0f, -CalibBarGapBelowCardPx);
+        calibBarRect.sizeDelta = new Vector2(CalibBarWidthPx, CalibBarHeightPx);
+
+        GameObject calibBadgeObj = CreateUiObject("CalibBadge", calibBarObj.transform);
+        RectTransform calibBadgeRect = calibBadgeObj.GetComponent<RectTransform>();
+        calibBadgeRect.anchorMin = new Vector2(0f, 0f);
+        calibBadgeRect.anchorMax = new Vector2(1f, 1f);
+        calibBadgeRect.offsetMin = new Vector2(118f, 0f);
+        calibBadgeRect.offsetMax = new Vector2(0f, 0f);
+        Text calibBadgeText = calibBadgeObj.AddComponent<Text>();
+        calibBadgeText.font = font;
+        calibBadgeText.fontSize = 17;
+        calibBadgeText.fontStyle = FontStyle.Bold;
+        calibBadgeText.color = SpatialUiStyle.StatusWaitingTextColor;
+        calibBadgeText.alignment = TextAnchor.MiddleLeft;
+        calibBadgeText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        calibBadgeText.verticalOverflow = VerticalWrapMode.Truncate;
+        calibBadgeText.resizeTextForBestFit = true;
+        calibBadgeText.resizeTextMinSize = 11;
+        calibBadgeText.resizeTextMaxSize = 17;
+        calibBadgeText.raycastTarget = false;
+        calibBadgeText.text = CalibrationOverlayController.BadgeNotAvailable;
 
         // Wire RemoteCameraWindow component. Disable FollowHead immediately and
         // re-apply the requested world pose because RemoteCameraWindow.Awake()
@@ -950,6 +993,33 @@ public static class FloatingCameraWindowFactory
             () => window.OnCloseBtn(),
             out _,
             out _);
+
+        Button skeletonBtn = CreateHeaderButton(
+            "SkeletonToggleBtn",
+            calibBarObj.transform,
+            font,
+            roundedSprite,
+            "URDF ON",
+            Vector2.zero,
+            new Vector2(110f, 36f),
+            SpatialUiStyle.ButtonAccentColor,
+            CalibrationOverlayController.ToggleSkeleton,
+            out Image skeletonBtnImg,
+            out Text skeletonBtnTxt);
+        RectTransform skeletonBtnRect = skeletonBtn.GetComponent<RectTransform>();
+        skeletonBtnRect.anchorMin = new Vector2(0f, 0.5f);
+        skeletonBtnRect.anchorMax = new Vector2(0f, 0.5f);
+        skeletonBtnRect.pivot = new Vector2(0f, 0.5f);
+        skeletonBtnRect.anchoredPosition = Vector2.zero;
+        skeletonBtnTxt.fontSize = 17;
+
+        CalibrationOverlayController overlayController = root.AddComponent<CalibrationOverlayController>();
+        overlayController.Window = window;
+        overlayController.Overlay = overlayGraphic;
+        overlayController.BadgeLabel = calibBadgeText;
+        overlayController.ToggleLabel = skeletonBtnTxt;
+        overlayController.ToggleImage = skeletonBtnImg;
+        overlayController.Initialize();
 
         visualState.Bind(window, grab);
         SetLayerRecursively(root, uiLayer);

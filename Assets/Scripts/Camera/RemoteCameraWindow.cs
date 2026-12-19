@@ -5,6 +5,7 @@ using LitJson;
 using Robot;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using XRoboToolkit.UrdfOverlay;
 
 /// <summary>
 /// Display window of a remote H.264 camera stream over TCP.
@@ -69,6 +70,11 @@ public class RemoteCameraWindow : MonoBehaviour
     private string _streamId;
     private string _windowTitle;
     private Coroutine _listenCoroutine;
+    private FrameJointMeta _currentFrameMeta;
+    private int _frameMetaVersion;
+    private string _videoPeerAddress = string.Empty;
+    private int _videoConnectionSerial;
+    private readonly CalibrationBundleCache _calibBundles = new CalibrationBundleCache();
 
     private float _nextDecoderPollRealtime;
     private float _nextHealthRealtime;
@@ -105,6 +111,23 @@ public class RemoteCameraWindow : MonoBehaviour
         _currentVideoWidth > 0 && _currentVideoHeight > 0
             ? (float)_currentVideoWidth / _currentVideoHeight
             : 0f;
+
+    /// <summary>SEI metadata bound to the currently displayed video frame (null before the first frame).</summary>
+    public FrameJointMeta CurrentFrameMeta => _currentFrameMeta;
+
+    /// <summary>Incremented whenever <see cref="CurrentFrameMeta"/> is replaced by a newly displayed frame.</summary>
+    public int FrameMetaVersion => _frameMetaVersion;
+
+    /// <summary>IP of the current TCP video sender (robot or replay machine), for diagnostics.</summary>
+    public string VideoPeerAddress => _videoPeerAddress;
+
+    /// <summary>Incremented on every accepted TCP video connection.</summary>
+    public int VideoConnectionSerial => _videoConnectionSerial;
+
+    public bool DecoderSupportsFrameMetadata => _decoder != null && _decoder.SupportsFrameMetadata;
+
+    /// <summary>CALIB_BUNDLEs received in-band (SEI Type B), keyed by calib_hash32.</summary>
+    public CalibrationBundleCache CalibBundles => _calibBundles;
 
     public event Action<RemoteCameraWindow> OnWindowClosed;
     public event Action<RemoteCameraWindow, bool> OnLockStateChanged;
@@ -449,6 +472,8 @@ public class RemoteCameraWindow : MonoBehaviour
         bool wasListening = _listening;
         _listening = false;
         _isPlaying = false;
+        _currentFrameMeta = null;
+        _frameMetaVersion++;
         _hasActiveSignal = false;
         _lastFrameReceivedRealtime = -1f;
         _lastMeasuredFps = 0f;
@@ -523,6 +548,11 @@ public class RemoteCameraWindow : MonoBehaviour
             yield break;
         }
 
+        if (Application.platform != RuntimePlatform.Android)
+        {
+            FillTextureForBench(_texture);
+        }
+
         _decoder = new MediaDecoder();
         _decoder.Initialize((int)_texture.GetNativeTexturePtr(), _resolutionWidth, _resolutionHeight);
         _decoder.StartServer(port, false);
@@ -571,9 +601,65 @@ public class RemoteCameraWindow : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Off-Android (Editor bench mode) the managed receiver does not decode pixels; show a
+    /// neutral dark frame so the projected calibration overlay is clearly visible.
+    /// </summary>
+    private static void FillTextureForBench(Texture2D texture)
+    {
+        if (texture == null)
+        {
+            return;
+        }
+        Color32[] pixels = new Color32[texture.width * texture.height];
+        Color32 fill = new Color32(28, 30, 36, 255);
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            pixels[i] = fill;
+        }
+        texture.SetPixels32(pixels);
+        texture.Apply(false, false);
+    }
+
+    private void CaptureDecoderFrameMetadata()
+    {
+        if (_decoder == null)
+        {
+            return;
+        }
+
+        if (_decoder.RefreshConnectionInfo())
+        {
+            _videoConnectionSerial = _decoder.ConnectionSerial;
+            _videoPeerAddress = _decoder.PeerAddress;
+            CrashProbe.Breadcrumb(
+                "remote_video.connected",
+                $"stream={_streamId} port={_port} peer={_videoPeerAddress} serial={_videoConnectionSerial} sei_decoder={_decoder.SupportsFrameMetadata}");
+        }
+
+        // Install in-band CALIB_BUNDLEs (SEI Type B) before binding the frame that may reference them.
+        while (_decoder.TryDequeueCalibBundle(out uint calibHash, out string calibJson))
+        {
+            bool installed = _calibBundles.Install(calibHash, calibJson);
+            CrashProbe.Breadcrumb(
+                "urdf_overlay.calib_bundle",
+                $"stream={_streamId} port={_port} hash=0x{calibHash:x8} bytes={calibJson.Length} installed={installed} err={_calibBundles.LastError}");
+            LogWindow.Info(installed
+                ? $"[UrdfOverlay] :{_port} CALIB_BUNDLE 0x{calibHash:x8} installed ({calibJson.Length} bytes)"
+                : $"[UrdfOverlay] :{_port} CALIB_BUNDLE 0x{calibHash:x8} rejected: {_calibBundles.LastError}");
+        }
+
+        FrameJointMeta meta = _decoder.CurrentFrameMeta;
+        if (!ReferenceEquals(meta, _currentFrameMeta))
+        {
+            _currentFrameMeta = meta;
+            _frameMetaVersion++;
+        }
+    }
+
     private void Update()
     {
-        if (_texture == null || _decoder == null || Application.platform != RuntimePlatform.Android)
+        if (_texture == null || _decoder == null || !_decoder.CanPoll)
         {
             return;
         }
@@ -599,6 +685,7 @@ public class RemoteCameraWindow : MonoBehaviour
             {
                 _decoder.UpdateTexture();
                 GL.InvalidateState();
+                CaptureDecoderFrameMetadata();
                 _textureUpdates++;
                 int decodedW = 0;
                 int decodedH = 0;
@@ -627,6 +714,7 @@ public class RemoteCameraWindow : MonoBehaviour
         if (_listening && now >= _nextServerCheckRealtime)
         {
             _nextServerCheckRealtime = now + ServerLivenessCheckIntervalSeconds;
+            CaptureDecoderFrameMetadata();
             if (!_decoder.IsServerThreadAlive())
             {
                 if (_hasActiveSignal)
