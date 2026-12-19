@@ -1,35 +1,31 @@
-// URDF 3D "ghost" overlay drawn on top of the raw (NOT undistorted) camera video.
+// URDF overlay, layer 1: per-side binary arm mask rendered on top of the raw (NOT undistorted) camera video.
 //
 // The vertex shader does NOT use Unity's camera / projection matrices. unity_ObjectToWorld carries
 // camera_from_mesh = (calibrated optical frame)^-1 * FK(link) * <visual origin, scale>, i.e. vertices land
 // directly in the OpenCV right-handed optical frame (+X right, +Y down, +Z forward). The shader then
 // applies the exact OpenCV lens model of the view (plumb_bob / rational_polynomial with prism + tilt,
 // or fisheye equidistant), image_rotation = 180 and the SBS uv_rect mapping, and emits clip-space
-// positions for an off-screen RenderTexture that covers the whole video texture.
+// positions for an off-screen mask RenderTexture that covers the whole video texture.
 //
 // Guards (per vertex, triangle discarded when any vertex fails): z >= near (4 cm), undistorted
 // |x/z|,|y/z| <= 1.25x image half-extent, r <= monotonic distortion radius, radial factor > 0.2 and
 // d(r_d)/dr > 0 (Brown-Conrady fold-back), fisheye theta <= max monotonic theta. Fragments outside the
 // view's own image rectangle are discarded so SBS eyes never bleed into each other.
 //
-// Pass 0: depth-only Z-prepass (ColorMask 0, ZWrite On, ZTest LEqual).
-// Pass 1: translucent shell (ZWrite Off, ZTest Equal) -> only the nearest surface of every pixel is
-//         shaded once (no stacked inner triangles): saturated near-constant fill (no grey / white wash-out)
-//         + sharp, near-opaque Fresnel outline (high-power Fresnel + narrow silhouette band) so the contour
-//         stays crisp over white floors, silver arm links and black grippers alike.
-// Output is straight (non-premultiplied) RGBA so a default UI RawImage composites it over the video.
+// Single pass URDF_MASK (ZWrite On, ZTest LEqual, no lighting): every link of one side (left arm + left
+// gripper / right arm + right gripper) writes the same flat value, so a side becomes one seamless region:
+//   R = left coverage, G = right coverage, B = camera depth / URDF_MASK_DEPTH_RANGE (nearest surface), A = 1.
+// UrdfSilhouetteComposite.shader turns this mask into the unified outline + light tint (layer 2).
 Shader "XRoboToolkit/UrdfGhostMesh"
 {
     Properties
     {
-        _GhostColor ("Shell Color (rgb) / Alpha (a)", Color) = (1.0, 0.271, 0.0, 0.38)
-        _RimColor ("Rim Color (rgb) / Alpha (a)", Color) = (1.0, 0.478, 0.0, 0.95)
-        _RimShape ("Rim: band start, band end, fresnel power, fresnel gain", Vector) = (0.58, 0.74, 3.0, 0.55)
+        _MaskChannel ("Mask channel (r = left side, g = right side)", Vector) = (1, 0, 0, 0)
     }
 
     SubShader
     {
-        Tags { "Queue" = "Transparent" "RenderType" = "Transparent" "IgnoreProjector" = "True" "PreviewType" = "Plane" }
+        Tags { "Queue" = "Geometry" "RenderType" = "Opaque" "IgnoreProjector" = "True" "PreviewType" = "Plane" }
         Cull Off
 
         CGINCLUDE
@@ -57,22 +53,20 @@ Shader "XRoboToolkit/UrdfGhostMesh"
         float4 _UrdfTilt2;
         float4 _UrdfUvRect;     // rx, ry, rw, rh (Unity bottom-left origin)
 
-        fixed4 _GhostColor;
-        fixed4 _RimColor;
-        float4 _RimShape;
+        float4 _MaskChannel;
+
+        // Camera depth range (m) encoded into the mask B channel (8 bit -> ~1 cm steps); UrdfMeshOverlayRenderer.MaskDepthRangeMeters.
+        #define URDF_MASK_DEPTH_RANGE 2.5
 
         struct appdata
         {
             float4 vertex : POSITION;
-            float3 normal : NORMAL;
         };
 
         struct v2f
         {
             float4 pos : SV_POSITION;
-            float3 normalCam : TEXCOORD0;
-            float3 toCam : TEXCOORD1;
-            float3 info : TEXCOORD2; // view-normalized u, v (top-left origin), validity
+            float4 info : TEXCOORD0; // view-normalized u, v (top-left origin), validity, camera depth (m)
         };
 
         // OpenCV camera point -> stream pixel (after image_rotation). Returns false outside the guards.
@@ -175,9 +169,7 @@ Shader "XRoboToolkit/UrdfGhostMesh"
             }
             float clipZ = lerp(UNITY_NEAR_CLIP_VALUE, URDF_FAR_CLIP_VALUE, d01);
             o.pos = float4(xN * 2.0 - 1.0, (yN * 2.0 - 1.0) * _UrdfDepth.z, clipZ, 1.0);
-            o.normalCam = mul((float3x3)unity_ObjectToWorld, v.normal);
-            o.toCam = -pc;
-            o.info = float3(vn, ok ? 1.0 : 0.0);
+            o.info = float4(vn, ok ? 1.0 : 0.0, pc.z);
             return o;
         }
 
@@ -191,54 +183,23 @@ Shader "XRoboToolkit/UrdfGhostMesh"
             clip(1.0 - i.info.y);
         }
 
-        fixed4 fragDepth(v2f i) : SV_Target
+        fixed4 fragMask(v2f i) : SV_Target
         {
             UrdfClip(i);
-            return 0;
-        }
-
-        fixed4 fragShell(v2f i) : SV_Target
-        {
-            UrdfClip(i);
-            float3 n = normalize(i.normalCam);
-            float3 toCam = normalize(i.toCam);
-            float ndv = saturate(abs(dot(n, toCam)));
-            float facing = 1.0 - ndv;
-            // Sharp Fresnel: high power keeps the interior a clean saturated fill, the narrow smoothstep band
-            // turns the silhouette into a crisp, near-opaque outline.
-            float fresnel = pow(facing, _RimShape.z);
-            float silhouette = smoothstep(_RimShape.x, _RimShape.y, facing);
-            float rimMix = saturate(fresnel * _RimShape.w + silhouette);
-            // Mild shading only (0.85..1.0) so the fill never turns grey; colour stays fully saturated.
-            float3 body = _GhostColor.rgb * (0.85 + 0.15 * ndv);
-            float3 rgb = lerp(body, _RimColor.rgb, rimMix);
-            float alpha = lerp(_GhostColor.a, _RimColor.a, rimMix);
-            return fixed4(rgb, alpha);
+            // Flat per-side value: no lighting, no Fresnel -> no internal seams between links of one side.
+            return fixed4(_MaskChannel.r, _MaskChannel.g, saturate(i.info.w / URDF_MASK_DEPTH_RANGE), 1.0);
         }
         ENDCG
 
         Pass
         {
-            Name "URDF_ZPREPASS"
-            ColorMask 0
+            Name "URDF_MASK"
             ZWrite On
             ZTest LEqual
-            CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment fragDepth
-            #pragma target 3.0
-            ENDCG
-        }
-
-        Pass
-        {
-            Name "URDF_GHOST_SHELL"
-            ZWrite Off
-            ZTest Equal
             Blend One Zero
             CGPROGRAM
             #pragma vertex vert
-            #pragma fragment fragShell
+            #pragma fragment fragMask
             #pragma target 3.0
             ENDCG
         }

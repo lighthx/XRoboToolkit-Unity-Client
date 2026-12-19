@@ -12,8 +12,9 @@ using XRoboToolkit.UrdfOverlay;
 /// <summary>
 /// Real G1 offline re-run of the 3D mesh overlay: replays the recorded protocol v1.1 streams
 /// (normal + injected calibration) through the headset SEI -> CALIB_BUNDLE cache -> C# FK pipeline,
-/// renders the translucent URDF shell with the real UrdfGhostMesh shader (GPU, OpenCV distortion in the
-/// vertex shader) and composites it over the decoded frame-0 images.
+/// renders the per-side arm mask with the real UrdfGhostMesh shader (GPU, OpenCV distortion in the vertex
+/// shader), the unified silhouette with UrdfSilhouetteComposite, adds the centerline / joint-marker layer and
+/// composites everything over the decoded frame-0 images.
 ///
 /// Inputs (XRBT_URDF_INTEROP_DIR): normal/ and injected/ (port_1234x.bin + calib_bundle.json),
 /// head_frame0.png, left_wrist_frame0.png, right_wrist_frame0.png.
@@ -145,6 +146,11 @@ public static class UrdfMeshOverlayComparison
         }
         RenderTexture rt = renderer.Target;
         Color32[] overlay = UrdfMeshOverlayTestKit.Readback(rt);
+        Color32[] mask = UrdfMeshOverlayTestKit.Readback(renderer.MaskTarget);
+        UrdfMeshOverlayTestKit.WritePng(mask, rt.width, rt.height, outDir, $"{variant}_{port}_mask.png");
+        Vector2 outlinePx = renderer.LastOutlinePx;
+        int seamRadius = (int)Math.Ceiling(outlinePx.x + 1.2 * outlinePx.y) + 2;
+        int seams = UrdfMeshOverlayTestKit.CountInteriorSeams(mask, overlay, rt.width, rt.height, seamRadius, out int interiorPx);
         Color32[] background = UrdfMeshOverlayTestKit.LoadPng(Path.Combine(inputDir, BaseImageFor(port)), out int bw, out int bh);
         if (bw != rt.width || bh != rt.height)
         {
@@ -159,7 +165,7 @@ public static class UrdfMeshOverlayComparison
         {
             throw new InvalidOperationException($"{variant}:{port} joint marker outside arm/gripper groups");
         }
-        Color32[] overlayWithMarkers = UrdfMeshOverlayTestKit.WithJointMarkers(overlay, rt.width, rt.height, markerSet.Markers);
+        Color32[] overlayWithMarkers = UrdfMeshOverlayTestKit.WithJointMarkers(overlay, rt.width, rt.height, markerSet.Markers, markerSet.Segments);
         UrdfMeshOverlayTestKit.WritePng(overlayWithMarkers, rt.width, rt.height, outDir, $"{variant}_{port}_overlay_markers_rgba.png");
         string compositePng = UrdfMeshOverlayTestKit.WritePng(UrdfMeshOverlayTestKit.AlphaOver(background, overlayWithMarkers), rt.width, rt.height, outDir,
             $"{variant}_{port}_composite.png");
@@ -167,10 +173,14 @@ public static class UrdfMeshOverlayComparison
         // GPU (vertex shader) vs CPU (CameraProjectionModel) agreement on every gripper / wrist vertex.
         CameraDef camera = replay.Bundle.FindCamera(port);
         UrdfForwardKinematics fk = builder.Kinematics;
-        int projected = 0, covered = 0, coverage = 0;
-        foreach (Color32 c in overlay)
+        int projected = 0, covered = 0, coverage = 0, outlinePixels = 0;
+        foreach (Color32 c in mask)
         {
             coverage += c.a > 0 ? 1 : 0;
+        }
+        foreach (Color32 c in overlay)
+        {
+            outlinePixels += c.a >= 200 ? 1 : 0;
         }
         List<string> viewStats = new List<string>();
         foreach (CameraViewDef view in camera.Views)
@@ -196,7 +206,7 @@ public static class UrdfMeshOverlayComparison
                         continue;
                     }
                     projected++;
-                    if (UrdfMeshOverlayTestKit.AlphaAt(overlay, rt.width, rt.height, view, u, v) > 0)
+                    if (UrdfMeshOverlayTestKit.AlphaAt(mask, rt.width, rt.height, view, u, v) > 0)
                     {
                         covered++;
                     }
@@ -260,11 +270,16 @@ public static class UrdfMeshOverlayComparison
         {
             throw new InvalidOperationException($"{variant}:{port} GPU/CPU projection agreement {agreement:P2} < 97%");
         }
+        if (seams != 0)
+        {
+            throw new InvalidOperationException($"{variant}:{port} {seams} interior seam pixels inside the side silhouettes");
+        }
         if (headGroupLines != 0)
         {
             throw new InvalidOperationException($"{variant}:{port} skeleton fallback still draws {headGroupLines} head-group (#76FF03) lines");
         }
         summary += $"[{variant}:{port} meshes={renderer.LastMeshesDrawn} culled={renderer.LastMeshesCulled} tris={renderer.LastTrianglesDrawn} markers={markerCount} " +
+                   $"segments={markerSet.Segments.Count} seams={seams}/{interiorPx} " +
                    $"agree={agreement:P1} cover={coverage}px] ";
         return "    {" +
                $"\"variant\": {OverlayJson.Escape(variant)}, \"port\": {port}, \"badge\": {OverlayJson.Escape(badge)}, " +
@@ -273,6 +288,8 @@ public static class UrdfMeshOverlayComparison
                $"\"views\": [{string.Join(", ", viewStats)}], \"rt\": [{rt.width}, {rt.height}], \"msaa\": {rt.antiAliasing}, " +
                $"\"meshes_drawn\": {renderer.LastMeshesDrawn}, \"meshes_culled\": {renderer.LastMeshesCulled}, \"triangles_drawn\": {renderer.LastTrianglesDrawn}, " +
                $"\"joint_markers\": {markerCount}, \"joint_marker_candidates\": {markerSet.Joints.Count}, \"joint_markers_rejected\": {markerSet.LastRejected}, " +
+               $"\"centerline_segments\": {markerSet.Segments.Count}, \"outline_px\": [{F(outlinePx.x)}, {F(outlinePx.y)}], \"outline_pixels\": {outlinePixels}, " +
+               $"\"interior_px\": {interiorPx}, \"interior_seam_px\": {seams}, " +
                $"\"coverage_px\": {coverage}, \"cpu_projected_vertices\": {projected}, \"gpu_covered_vertices\": {covered}, \"gpu_cpu_agreement\": {F(agreement)}, " +
                $"\"dex1_motor_rad\": [{F(lm >= 0 ? q[lm] : double.NaN)}, {F(rm >= 0 ? q[rm] : double.NaN)}], " +
                $"\"dex1_finger_m\": [{F(leftFinger)}, {F(rightFinger)}], \"left_finger_joint_2_m\": {F(leftFinger2)}, " +

@@ -15,11 +15,15 @@ using Counter = UrdfOverlayTestUtil.Counter;
 ///  - MESH_ASSETS: Resources mesh_manifest + XRM1 pack (counts, bboxes, groups), OBJ parser, pack codec;
 ///  - DEX1: legacy *_dex1_motor_joint (rad) -> *_dex1_finger_joint_1 (m) fallback + mimic, live meters path;
 ///  - FILTER: torso / head (d435) never drawn, 4 cm near plane, 1.25x frustum + fold-back guards;
-///  - GPU (needs a graphics device, skipped under -nographics): UrdfGhostMesh compiles with the two passes,
+///  - STYLE_MARKERS: unified-silhouette palette / widths, mask channels, centerline + layered joint markers
+///    (arm / gripper joints only, chain parents, exact C# OpenCV projection, clipping);
+///  - GPU (needs a graphics device, skipped under -nographics): URDF_MASK + URDF_SILHOUETTE compile,
 ///    vertex-shader OpenCV projection (plumb_bob + tangential, equidistant fisheye, image_rotation 180,
-///    SBS uv_rect) agrees with the C# model to sub-pixel, Z-prepass shades only the nearest surface,
-///    near-plane / distortion-domain triangles produce zero fly-away pixels, real G1 frames align with
-///    the CPU projection of every vertex.
+///    SBS uv_rect) agrees with the C# model to sub-pixel in the mask, depth test keeps only the nearest
+///    surface, links of one side merge without internal seams, outline only outside the silhouette with a
+///    soft dark contour shadow, nearer side owns shared boundaries, zero SBS mid-line bleed, near-plane /
+///    distortion-domain triangles produce zero fly-away pixels, real G1 frames align with the CPU
+///    projection of every vertex and show zero interior seams.
 /// Run: Unity -batchmode -projectPath . -executeMethod UrdfOverlayMeshSelfTest.Run -quit
 /// </summary>
 public static class UrdfOverlayMeshSelfTest
@@ -293,34 +297,73 @@ public static class UrdfOverlayMeshSelfTest
     {
         Counter t = new Counter("STYLE_MARKERS");
 
-        // Palette: left = fluorescent orange #FF4500, right = vivid magenta #FF00A8; sharp near-opaque rims.
-        string[] fills = { "#FF4500", "#FF4500", "#FF00A8", "#FF00A8" };
-        string[] rims = { "#FF7A00", "#FF9E2C", "#FF4FD0", "#FF80DF" };
-        t.Check(UrdfMeshOverlayRenderer.ShellColors.Length == 4 && UrdfMeshOverlayRenderer.RimColors.Length == 4, "4 color slots");
-        for (int i = 0; i < 4; i++)
+        // Palette: left side (arm + gripper) electric cyan #22D3EE, right side warm orange #F97316; one flat light
+        // tint inside, near-opaque outline outside, soft dark contour shadow.
+        t.Check(UrdfOverlayStyle.LineColors.Length == 2 && UrdfOverlayStyle.FillColors.Length == 2, "2 sides (left / right)");
+        t.Check(Same(UrdfOverlayStyle.LineColors[0], Hex("#22D3EE")) && Same(UrdfOverlayStyle.LineColors[1], Hex("#F97316")),
+            "outline colors #22D3EE (left) / #F97316 (right)");
+        for (int i = 0; i < 2; i++)
         {
-            Color fill = UrdfMeshOverlayRenderer.ShellColors[i], rim = UrdfMeshOverlayRenderer.RimColors[i];
-            t.Check(Same(fill, Hex(fills[i])), $"slot {i} fill {fills[i]}");
-            t.Check(fill.a >= 0.34f && fill.a <= 0.42f, $"slot {i} fill alpha {fill.a:F2} in [0.34, 0.42]");
-            t.Check(Same(rim, Hex(rims[i])), $"slot {i} rim {rims[i]}");
-            t.Check(rim.a >= 0.93f && rim.a <= 0.97f, $"slot {i} rim alpha {rim.a:F2} ~0.95 (near-opaque outline)");
-            Color.RGBToHSV(fill, out _, out float sat, out float val);
-            t.Check(sat > 0.99f && val > 0.99f, $"slot {i} fill fully saturated (s={sat:F2}, v={val:F2})");
+            Color line = UrdfOverlayStyle.LineColors[i], fill = UrdfOverlayStyle.FillColors[i];
+            t.Check(Same(fill, line), $"side {i}: fill has the outline hue");
+            t.Check(fill.a >= 0.16f && fill.a <= 0.20f, $"side {i}: very light fill alpha {fill.a:F2} in [0.16, 0.20]");
+            t.Check(line.a >= 0.93f && line.a <= 0.97f, $"side {i}: outline alpha {line.a:F2} ~0.95");
         }
+        Color shadowC = UrdfOverlayStyle.ShadowColor;
+        t.Check(Mathf.Max(shadowC.r, Mathf.Max(shadowC.g, shadowC.b)) < 0.06f && shadowC.a >= 0.30f && shadowC.a <= 0.38f,
+            $"contour shadow is dark with alpha {shadowC.a:F2} in [0.30, 0.38]");
+        t.Check(UrdfOverlayStyle.OutlineWidthUnits >= 2.0f && UrdfOverlayStyle.OutlineWidthUnits <= 3.0f &&
+                UrdfOverlayStyle.ShadowWidthUnits >= 0.75f && UrdfOverlayStyle.ShadowWidthUnits <= 1.5f,
+            $"outline {UrdfOverlayStyle.OutlineWidthUnits} units + shadow {UrdfOverlayStyle.ShadowWidthUnits} units");
         t.Check(UrdfMeshGroups.ColorSlot(UrdfMeshGroups.LeftArm) == 0 && UrdfMeshGroups.ColorSlot(UrdfMeshGroups.LeftGripper) == 1 &&
                 UrdfMeshGroups.ColorSlot(UrdfMeshGroups.RightArm) == 2 && UrdfMeshGroups.ColorSlot(UrdfMeshGroups.RightGripper) == 3,
-            "left arm/gripper -> orange slots 0/1, right arm/gripper -> magenta slots 2/3");
-        Vector4 shape = UrdfMeshOverlayRenderer.RimShape;
-        t.Check(shape.x > 0.5f && shape.y > shape.x && shape.y - shape.x <= 0.2f && shape.z >= 2.5f,
-            $"Fresnel rim is sharp: narrow silhouette band [{shape.x:F2}, {shape.y:F2}], power {shape.z:F1}");
-        string source = File.ReadAllText(Path.Combine(Application.dataPath, "Resources", "UrdfOverlay", "UrdfGhostMesh.shader"));
-        t.Check(source.Contains("_RimShape") && source.Contains("pow(facing, _RimShape.z)") && source.Contains("smoothstep(_RimShape.x, _RimShape.y, facing)"),
-            "shader uses the tunable sharp Fresnel (_RimShape)");
-        t.Check(JointMarkerStyle.OutlineRadiusPx > JointMarkerStyle.FillRadiusPx && JointMarkerStyle.FillRadiusPx > JointMarkerStyle.CoreRadiusPx &&
-                JointMarkerStyle.CoreRadiusPx > 0f, "marker = dark ring > yellow disc > white core");
-        t.Check(Same(JointMarkerStyle.FillColor, Hex("#FFF500")) && JointMarkerStyle.FillColor.a == 1f && Same(JointMarkerStyle.CoreColor, Hex("#FFFFFF")),
-            "marker fill #FFF500 (opaque) + white core");
-        t.Check(JointMarkerStyle.OutlineColor.r < 0.1f && JointMarkerStyle.OutlineColor.a >= 0.85f, "marker outline dark and near-opaque");
+            "group -> slot mapping");
+        t.Check(UrdfOverlayStyle.Side(0) == 0 && UrdfOverlayStyle.Side(1) == 0 && UrdfOverlayStyle.Side(2) == 1 && UrdfOverlayStyle.Side(3) == 1,
+            "left arm + left gripper = side 0, right arm + right gripper = side 1");
+        Vector4[] ch = UrdfMeshOverlayRenderer.MaskChannels;
+        t.Check(ch.Length == 4 && ch[0] == ch[1] && ch[2] == ch[3] && ch[0].x == 1f && ch[0].y == 0f && ch[2].x == 0f && ch[2].y == 1f,
+            "mask: left arm + left gripper -> R = 1 (one region), right arm + right gripper -> G = 1");
+        t.Check(Mathf.Abs(UrdfOverlayStyle.UnitScale(800, 225) - 1f) < 1e-5f && Mathf.Abs(UrdfOverlayStyle.UnitScale(600, 450) - 1f) < 1e-5f &&
+                Mathf.Abs(UrdfOverlayStyle.UnitScale(2560, 720) - 3.2f) < 1e-5f && Mathf.Abs(UrdfOverlayStyle.UnitScale(640, 480) - 640f / 600f) < 1e-5f,
+            "units: displayed aspect-fit rects = 1 px/unit, head SBS RT 3.2 px/unit, wrist RT 1.067 px/unit");
+        Vector2 headPx = UrdfMeshOverlayRenderer.OutlinePixels(2560, 720);
+        t.Check(Mathf.Abs(headPx.x - UrdfOverlayStyle.OutlineWidthUnits * 3.2f) < 1e-4f && Mathf.Abs(headPx.y - UrdfOverlayStyle.ShadowWidthUnits * 3.2f) < 1e-4f,
+            $"head RT outline {headPx.x:F2} px + shadow {headPx.y:F2} px");
+        string maskSource = File.ReadAllText(Path.Combine(Application.dataPath, "Resources", "UrdfOverlay", "UrdfGhostMesh.shader"));
+        string compSource = File.ReadAllText(Path.Combine(Application.dataPath, "Resources", "UrdfOverlay", "UrdfSilhouetteComposite.shader"));
+        t.Check(maskSource.Contains("Name \"URDF_MASK\"") && maskSource.Contains("ZWrite On") && maskSource.Contains("ZTest LEqual") &&
+                !maskSource.Contains("_RimShape") && !maskSource.Contains("normalCam") && !maskSource.Contains("URDF_ZPREPASS"),
+            "mask shader: single flat depth-tested pass, no lighting / Fresnel / per-link rim");
+        t.Check(maskSource.Contains("#define URDF_MASK_DEPTH_RANGE 2.5") && Math.Abs(UrdfMeshOverlayRenderer.MaskDepthRangeMeters - 2.5) < 1e-9,
+            "mask depth encoding range matches the C# constant");
+        t.Check(compSource.Contains("Name \"URDF_SILHOUETTE\"") && compSource.Contains("clamp(uv, clampRect.xy, clampRect.zw)") &&
+                compSource.Contains("smoothstep(") && compSource.Contains("ZTest Always"),
+            "composite shader: per-view clamped neighborhood, smoothstep anti-aliasing");
+
+        // Layer 3 style: thin translucent centerline, layered markers (dark ring > saturated disc > fine white dot).
+        t.Check(UrdfOverlayStyle.CenterlineWidthUnits >= 1.5f && UrdfOverlayStyle.CenterlineWidthUnits <= 2.0f &&
+                UrdfOverlayStyle.CenterlineAlpha >= 0.8f && UrdfOverlayStyle.CenterlineAlpha < 1f,
+            "centerline 1.5-2 units, slightly translucent");
+        float ring = UrdfOverlayStyle.MarkerRingOuterRadiusUnits - UrdfOverlayStyle.MarkerDiscRadiusUnits;
+        t.Check(UrdfOverlayStyle.MarkerRingOuterRadiusUnits > UrdfOverlayStyle.MarkerDiscRadiusUnits &&
+                UrdfOverlayStyle.MarkerDiscRadiusUnits > UrdfOverlayStyle.MarkerCoreRadiusUnits && UrdfOverlayStyle.MarkerCoreRadiusUnits > 0f,
+            "marker = dark ring > side-colored disc > white center dot");
+        t.Check(ring >= 1.0f && ring <= 1.6f && UrdfOverlayStyle.MarkerCoreRadiusUnits <= 1.2f && UrdfOverlayStyle.MarkerDiscRadiusUnits <= 5f,
+            $"marker ring {ring:F1} units, fine core, compact disc");
+        t.Check(UrdfOverlayStyle.MarkerRingColor.r < 0.05f && UrdfOverlayStyle.MarkerRingColor.a >= 0.9f && Same(UrdfOverlayStyle.MarkerCoreColor, Hex("#FFFFFF")),
+            "marker ring dark + near-opaque, white core");
+        t.Check(Same(UrdfOverlayStyle.SideColor(0), Hex("#22D3EE")) && Same(UrdfOverlayStyle.SideColor(3), Hex("#F97316")) && UrdfOverlayStyle.SideColor(1).a == 1f,
+            "marker disc / centerline use the opaque side color");
+        float f = UrdfOverlayStyle.FeatherUnits;
+        t.Check(f > 0f && f <= 1.2f && UrdfOverlayStyle.EdgeCoverage(3f - f, 3f, f) == 1f && UrdfOverlayStyle.EdgeCoverage(3f + f, 3f, f) == 0f &&
+                Mathf.Abs(UrdfOverlayStyle.EdgeCoverage(3f, 3f, f) - 0.5f) < 1e-5f,
+            "feathered anti-aliased edges (linear ramp centered on the edge)");
+        Vector4 unitRect = new Vector4(0f, 0f, 0.5f, 1f);
+        Vector2 ca = new Vector2(0.1f, 0.5f), cb = new Vector2(0.9f, 0.5f);
+        t.Check(UrdfJointMarkerSet.ClipSegment(ref ca, ref cb, unitRect) && Mathf.Abs(cb.x - 0.5f) < 1e-6f && Mathf.Abs(ca.x - 0.1f) < 1e-6f,
+            "centerline clipped at the SBS mid line");
+        Vector2 oa = new Vector2(0.6f, 0.2f), ob = new Vector2(0.9f, 0.8f);
+        t.Check(!UrdfJointMarkerSet.ClipSegment(ref oa, ref ob, unitRect), "centerline fully in the other eye dropped");
 
         // Active joint selection: arm + gripper groups only, never torso / head / legs / fixed joints.
         CalibrationBundle bundle = LoadRealBundle();
@@ -344,6 +387,24 @@ public static class UrdfOverlayMeshSelfTest
         t.Check(joints.All(j => !string.Equals(byName[j.JointName].Type, "fixed", StringComparison.OrdinalIgnoreCase)), "only non-fixed (active) joints");
         t.Check(!UrdfJointMarkerSet.IsMarkerGroup(UrdfMeshGroups.Torso) && !UrdfJointMarkerSet.IsMarkerGroup(UrdfMeshGroups.Head) &&
                 !UrdfJointMarkerSet.IsMarkerGroup(null), "torso/head are never marker groups");
+        // Centerline chain: nearest active ancestor of the set (fixed joints walked through), never into the torso.
+        Func<string, string> parentOf = name =>
+        {
+            UrdfJointMarkerSet.ActiveJoint aj = joints.First(j => j.JointName == name);
+            return aj.Parent >= 0 ? joints[aj.Parent].JointName : null;
+        };
+        t.Check(joints.Count(j => j.Parent < 0) == 2 && parentOf("left_shoulder_pitch_joint") == null && parentOf("right_shoulder_pitch_joint") == null,
+            "chain roots = shoulder pitch joints (no line into the torso)");
+        foreach (string side in new[] { "left", "right" })
+        {
+            t.Check(parentOf($"{side}_shoulder_roll_joint") == $"{side}_shoulder_pitch_joint" && parentOf($"{side}_elbow_joint") == $"{side}_shoulder_yaw_joint" &&
+                    parentOf($"{side}_wrist_roll_joint") == $"{side}_elbow_joint" && parentOf($"{side}_wrist_yaw_joint") == $"{side}_wrist_pitch_joint",
+                $"{side}: shoulder -> elbow -> wrist chain");
+            t.Check(parentOf($"{side}_dex1_finger_joint_1") == $"{side}_wrist_yaw_joint" && parentOf($"{side}_dex1_finger_joint_2") == $"{side}_wrist_yaw_joint",
+                $"{side}: Dex1 finger joints hang off wrist_yaw through the fixed base joint");
+        }
+        t.Check(joints.Where(j => j.Parent >= 0).All(j => UrdfOverlayStyle.Side(j.Slot) == UrdfOverlayStyle.Side(joints[j.Parent].Slot)),
+            "centerlines never cross sides");
 
         // Projection: exact C# OpenCV model of every view, near plane + guards, inside the image, inside the view rect.
         CalibrationOverlayBuilder builder = new CalibrationOverlayBuilder { EmitSkeleton = false };
@@ -393,6 +454,53 @@ public static class UrdfOverlayMeshSelfTest
             {
                 t.Check(set.Markers[i - 1].Depth >= set.Markers[i].Depth, $"{port}: markers sorted far-to-near");
             }
+            // Centerline reference: subdivided 3D links, exact C# projection, consecutive valid pieces touching the view rect.
+            int expectedSegments = 0;
+            List<Vector2> refPoints = new List<Vector2>();
+            foreach (CameraViewDef view in cam.Views)
+            {
+                builder.TryGetModel(view, out CameraProjectionModel model);
+                builder.Kinematics.TryGetLinkPose(view.OpticalLink, out RigidTransform worldFromOptical);
+                RigidTransform cameraFromWorld = worldFromOptical.Inverse();
+                Vector4 rect = new Vector4((float)view.UvRect[0], (float)view.UvRect[1], (float)(view.UvRect[0] + view.UvRect[2]), (float)(view.UvRect[1] + view.UvRect[3]));
+                foreach (UrdfJointMarkerSet.ActiveJoint j in joints.Where(j => j.Parent >= 0))
+                {
+                    builder.Kinematics.TryGetLinkPose(joints[j.Parent].ChildLink, out RigidTransform pp);
+                    builder.Kinematics.TryGetLinkPose(j.ChildLink, out RigidTransform pj);
+                    Vec3d a3 = cameraFromWorld.TransformPoint(pp.Translation), b3 = cameraFromWorld.TransformPoint(pj.Translation);
+                    Vector2? prev = null;
+                    for (int k = 0; k <= UrdfJointMarkerSet.CenterlineSubdivisions; k++)
+                    {
+                        double tt = (double)k / UrdfJointMarkerSet.CenterlineSubdivisions;
+                        Vec3d p3 = new Vec3d(a3.X + (b3.X - a3.X) * tt, a3.Y + (b3.Y - a3.Y) * tt, a3.Z + (b3.Z - a3.Z) * tt);
+                        Vector2? cur = null;
+                        if (model.TryProjectOverlayPoint(p3, out double u, out double v))
+                        {
+                            cur = UrdfJointMarkerSet.ToNormalized(u, v, model.Width, model.Height, view.UvRect);
+                            refPoints.Add(cur.Value);
+                        }
+                        if (prev.HasValue && cur.HasValue)
+                        {
+                            Vector2 sa = prev.Value, sb = cur.Value;
+                            bool touches = Mathf.Max(sa.x, sb.x) >= rect.x && Mathf.Min(sa.x, sb.x) <= rect.z && Mathf.Max(sa.y, sb.y) >= rect.y && Mathf.Min(sa.y, sb.y) <= rect.w;
+                            expectedSegments += touches ? 1 : 0;
+                        }
+                        prev = cur;
+                    }
+                }
+            }
+            t.Check(set.Segments.Count == expectedSegments, $"{port}: {set.Segments.Count} centerline pieces == C# reference {expectedSegments}");
+            foreach (JointSegment seg in set.Segments)
+            {
+                t.Check(refPoints.Any(r => (r - seg.A).magnitude < 1e-6f) && refPoints.Any(r => (r - seg.B).magnitude < 1e-6f),
+                    $"{port}: centerline piece ends on the exact projected arm chain");
+                Vector2 ga = seg.A, gb = seg.B;
+                t.Check(UrdfJointMarkerSet.ClipSegment(ref ga, ref gb, seg.ClipRect) && seg.Slot >= 0 && seg.Slot < 4, $"{port}: centerline piece inside its own view");
+            }
+            if (port == 12345)
+            {
+                t.Check(set.Segments.Count > 0, $"head: centerlines drawn ({set.Segments.Count} pieces)");
+            }
         }
         t.Check(total > 0, $"real G1 frame produces visible joint markers ({total})");
 
@@ -421,25 +529,23 @@ public static class UrdfOverlayMeshSelfTest
     {
         Counter t = new Counter("GPU");
         Shader shader = Resources.Load<Shader>(UrdfMeshOverlayRenderer.ShaderResource);
-        string source = File.ReadAllText(Path.Combine(Application.dataPath, "Resources", "UrdfOverlay", "UrdfGhostMesh.shader"));
-        int pass0 = source.IndexOf("Name \"URDF_ZPREPASS\"", StringComparison.Ordinal);
-        int pass1 = source.IndexOf("Name \"URDF_GHOST_SHELL\"", StringComparison.Ordinal);
+        Shader composite = Resources.Load<Shader>(UrdfMeshOverlayRenderer.CompositeShaderResource);
         if (!UrdfMeshOverlayTestKit.HasGpu)
         {
             note = "(no graphics device: run without -nographics)";
             return 0;
         }
-        t.Check(shader != null && !ShaderUtil.ShaderHasError(shader) && shader.isSupported, "UrdfGhostMesh compiles without errors and is supported");
-        t.Check(shader.passCount == 2, "two passes");
-        string p0 = source.Substring(pass0, pass1 - pass0), p1 = source.Substring(pass1);
-        t.Check(p0.Contains("ColorMask 0") && p0.Contains("ZWrite On") && p0.Contains("ZTest LEqual"), "pass 0 = Z-prepass (ColorMask 0, ZWrite On, ZTest LEqual)");
-        t.Check(p1.Contains("ZWrite Off") && p1.Contains("ZTest Equal"), "pass 1 = shell (ZWrite Off, ZTest Equal)");
+        t.Check(shader != null && !ShaderUtil.ShaderHasError(shader) && shader.isSupported, "UrdfGhostMesh (mask) compiles without errors and is supported");
+        t.Check(composite != null && !ShaderUtil.ShaderHasError(composite) && composite.isSupported, "UrdfSilhouetteComposite compiles without errors and is supported");
+        t.Check(shader.passCount == 1 && composite.passCount == 1, "one mask pass + one composite pass");
         Material probeMat = new Material(shader);
-        t.Check(probeMat.GetPassName(0) == "URDF_ZPREPASS" && probeMat.GetPassName(1) == "URDF_GHOST_SHELL", "pass order");
+        Material probeComp = new Material(composite);
+        t.Check(probeMat.GetPassName(0) == "URDF_MASK" && probeComp.GetPassName(0) == "URDF_SILHOUETTE", "pass names");
         UnityEngine.Object.DestroyImmediate(probeMat);
+        UnityEngine.Object.DestroyImmediate(probeComp);
 
         _maxCentroidErrorPx = 0;
-        // Synthetic projection accuracy: small quads seen through strong lens models.
+        // Synthetic projection accuracy (mask coverage): small quads seen through strong lens models.
         double[] k1280 = { 600, 0, 655.5, 0, 610, 352.25, 0, 0, 1 };
         ProjectionCase(t, "plumb_bob k1/k2/p1/p2/k3", k1280, new[] { -0.28, 0.09, 0.0012, -0.0008, -0.012 }, "plumb_bob", 1280, 720, 0,
             new double[] { 0, 0, 1, 1 }, new Vec3d(0.42, 0.21, 1.0));
@@ -452,97 +558,162 @@ public static class UrdfOverlayMeshSelfTest
         ProjectionCase(t, "SBS right eye uv_rect", k1280, new[] { 0.05, -0.04, 0, 0, 0 }, "plumb_bob", 1280, 720, 0,
             new double[] { 0.5, 0, 0.5, 1 }, new Vec3d(-0.2, 0.1, 0.8));
 
-        // Z-prepass: front quad alone vs front quad + hidden quad behind it -> identical pixels.
-        Color32[] frontOnly = RenderSynthetic(k1280, new double[0], "plumb_bob", 1280, 720, 0, new double[] { 0, 0, 1, 1 },
-            new[] { Quad(new Vec3d(0, 0, 1.0), 0.08) }, out _);
-        Color32[] stacked = RenderSynthetic(k1280, new double[0], "plumb_bob", 1280, 720, 0, new double[] { 0, 0, 1, 1 },
-            new[] { Quad(new Vec3d(0, 0, 1.0), 0.08), Quad(new Vec3d(0.01, 0.0, 1.3), 0.15), Quad(new Vec3d(-0.01, 0.01, 1.6), 0.2) }, out _);
-        int centerX = 640, centerY = 360;
-        Color32 f = frontOnly[centerY * 1280 + centerX], s = stacked[centerY * 1280 + centerX];
-        t.Check(f.a > 0 && f.a < 200, $"front shell is translucent (alpha {f.a})");
-        t.Check(f.r == s.r && f.g == s.g && f.b == s.b && f.a == s.a, $"Z-prepass + ZTest Equal: hidden shells add nothing ({f} vs {s})");
+        double[] full = { 0, 0, 1, 1 };
+        Vector2 outline = UrdfMeshOverlayRenderer.OutlinePixels(1280, 720);
+        float lineR = outline.x, shadowR = outline.y;
+        int seamRadius = (int)Math.Ceiling(lineR + 1.2 * shadowR) + 2;
+        Color fillL = UrdfOverlayStyle.FillColors[0], lineL = UrdfOverlayStyle.LineColors[0];
+        Color fillRc = UrdfOverlayStyle.FillColors[1], lineRc = UrdfOverlayStyle.LineColors[1];
+
+        // Depth test: front quad alone vs front quad + hidden quads behind it -> identical mask and composite interior.
+        SyntheticRender frontOnly = RenderBoth(k1280, new double[0], "plumb_bob", 1280, 720, 0, full, new[] { Quad(new Vec3d(0, 0, 1.0), 0.08) });
+        SyntheticRender stacked = RenderBoth(k1280, new double[0], "plumb_bob", 1280, 720, 0, full,
+            new[] { Quad(new Vec3d(0, 0, 1.0), 0.08), Quad(new Vec3d(0.01, 0.0, 1.3), 0.15), Quad(new Vec3d(-0.01, 0.01, 1.6), 0.2) });
         int interior = 0, differing = 0;
-        for (int y = 1; y < 719; y++)
+        for (int y = seamRadius; y < 720 - seamRadius; y++)
         {
-            for (int x = 1; x < 1279; x++)
+            for (int x = seamRadius; x < 1280 - seamRadius; x++)
             {
-                bool full = true;
-                for (int dy = -1; dy <= 1 && full; dy++)
-                {
-                    for (int dx = -1; dx <= 1 && full; dx++)
-                    {
-                        full = frontOnly[(y + dy) * 1280 + x + dx].a > 0;
-                    }
-                }
-                if (!full)
+                if (frontOnly.Mask[y * 1280 + x].a < 255 || frontOnly.Mask[(y - seamRadius) * 1280 + x].a < 255 || frontOnly.Mask[(y + seamRadius) * 1280 + x].a < 255 ||
+                    frontOnly.Mask[y * 1280 + x - seamRadius].a < 255 || frontOnly.Mask[y * 1280 + x + seamRadius].a < 255)
                 {
                     continue;
                 }
                 interior++;
-                differing += frontOnly[y * 1280 + x].Equals(stacked[y * 1280 + x]) ? 0 : 1;
+                differing += frontOnly.Mask[y * 1280 + x].Equals(stacked.Mask[y * 1280 + x]) && frontOnly.Composite[y * 1280 + x].Equals(stacked.Composite[y * 1280 + x]) ? 0 : 1;
             }
         }
-        t.Check(interior > 2000 && differing == 0, $"every front-shell pixel shaded exactly once: {differing}/{interior} interior pixels changed by hidden shells");
-        t.Check(stacked.Count(p => p.a > 0) > frontOnly.Count(p => p.a > 0), "hidden shells still visible where they are not occluded");
+        t.Check(interior > 2000 && differing == 0, $"nearest surface only: {differing}/{interior} interior pixels changed by hidden quads");
+        t.Check(stacked.Mask.Count(p => p.a > 0) > frontOnly.Mask.Count(p => p.a > 0), "hidden quads still visible where not occluded");
 
-        // High-contrast shell on a smooth sphere: saturated translucent fill at the center, sharp near-opaque
-        // Fresnel outline only at the silhouette (orange for left slots, magenta for right slots).
-        foreach ((string group, int slot) in new[] { (UrdfMeshGroups.LeftArm, 0), (UrdfMeshGroups.RightGripper, 3) })
+        // One side = one seamless region: two overlapping links of the left side (arm + gripper, different depths) give a
+        // single flat tint inside (no edge of the near link inside the far link) and one outline around the union.
+        SyntheticRender union = RenderBoth(k1280, new double[0], "plumb_bob", 1280, 720, 0, full,
+            new[] { Quad(new Vec3d(-0.03, 0, 1.0), 0.06), Quad(new Vec3d(0.05, 0, 1.1), 0.06) }, new[] { UrdfMeshGroups.LeftArm, UrdfMeshGroups.LeftGripper });
+        int unionSeams = UrdfMeshOverlayTestKit.CountInteriorSeams(union.Mask, union.Composite, 1280, 720, seamRadius, out int unionInterior);
+        t.Check(unionInterior > 3000 && unionSeams == 0, $"same-side links merge: {unionSeams} seam pixels in {unionInterior} interior pixels");
+        // Near link's right edge (u = 655.5 + 600 * 0.03 = 673.5) lies inside the far link: both sides of it are flat fill.
+        foreach (double u in new[] { 671.0, 676.0 })
         {
-            Color32[] sphere = RenderSynthetic(k1280, new double[0], "plumb_bob", 1280, 720, 0, new double[] { 0, 0, 1, 1 },
-                new[] { Sphere(new Vec3d(0, 0, 1.0), 0.1, 48, 32) }, out int spherePx, out _, out _, out _, group);
-            Color fillC = UrdfMeshOverlayRenderer.ShellColors[slot], rimC = UrdfMeshOverlayRenderer.RimColors[slot];
-            // Sphere center projects to (cx, cy) = (655.5, 352.25) -> RT pixel (655, 720 - 1 - 352).
-            Color32 c = sphere[(720 - 1 - 352) * 1280 + 655];
-            t.Check(Math.Abs(c.a - fillC.a * 255f) <= 4f, $"{group}: center fill alpha {c.a} ~ {fillC.a * 255f:F0} (0.34-0.42)");
-            t.Check(Math.Abs(c.r - fillC.r * 255f) <= 40f && Math.Abs(c.g - fillC.g * 255f * 0.92f) <= 30f && Math.Abs(c.b - fillC.b * 255f * 0.92f) <= 30f,
-                $"{group}: center colour saturated {c} vs {fillC}");
+            Color32 c = At(union.Composite, 1280, 720, u, 352.25);
+            t.Check(FillLike(c, fillL), $"no internal line at the hidden link edge (u={u}): {c}");
+        }
+        int unionLinePx = union.Composite.Count(p => p.a >= 200);
+        t.Check(unionLinePx > 200, $"outline drawn around the union ({unionLinePx} px)");
+
+        // Silhouette profile on a smooth sphere (left and right sides): flat tint inside, crisp outline only outside the
+        // silhouette, soft dark contour shadow beyond it, nothing further out.
+        foreach ((string group, int side) in new[] { (UrdfMeshGroups.LeftArm, 0), (UrdfMeshGroups.RightGripper, 1) })
+        {
+            SyntheticRender sphere = RenderBoth(k1280, new double[0], "plumb_bob", 1280, 720, 0, full, new[] { Sphere(new Vec3d(0, 0, 1.0), 0.1, 48, 32) },
+                new[] { group });
+            Color fillC = UrdfOverlayStyle.FillColors[side], lineC = UrdfOverlayStyle.LineColors[side];
             double radiusPx = 600 * 0.1 / Math.Sqrt(1 - 0.01);
-            int rimPx = 0, innerOpaque = 0;
+            Color32 center = At(sphere.Composite, 1280, 720, 655.5, 352.25);
+            t.Check(FillLike(center, fillC), $"{group}: center = light flat tint {center} ~ {fillC}");
+            Color32 onLine = At(sphere.Composite, 1280, 720, 655.5 + radiusPx + 0.5 * lineR, 352.25);
+            t.Check(onLine.a >= 0.9f * 255f && Near(onLine, lineC, 14f), $"{group}: outline just outside the silhouette {onLine} ~ {lineC}");
+            Color32 onShadow = new Color32(0, 0, 0, 0);
+            string profile = string.Empty;
+            for (double du = -2; du <= lineR + shadowR + 2.0; du += 1.0)
+            {
+                Color32 p = At(sphere.Composite, 1280, 720, 655.5 + radiusPx + du, 352.25);
+                profile += $" {du:F0}:{p}";
+                if (Math.Max(p.r, Math.Max(p.g, p.b)) < 40 && p.a > onShadow.a)
+                {
+                    onShadow = p;
+                }
+            }
+            t.Check(onShadow.a >= 0.12f * 255f && onShadow.a <= 0.40f * 255f,
+                $"{group}: soft dark contour shadow just outside the outline {onShadow} profile{profile}");
+            Color32 beyond = At(sphere.Composite, 1280, 720, 655.5 + radiusPx + lineR + 1.2 * shadowR + 3, 352.25);
+            t.Check(beyond.a == 0, $"{group}: nothing beyond the shadow ({beyond})");
+            int innerNotFill = 0, outlinePx = 0, outlineOutside = 0;
             for (int y = 0; y < 720; y++)
             {
                 for (int x = 0; x < 1280; x++)
                 {
-                    Color32 p = sphere[y * 1280 + x];
-                    if (p.a < 220)
-                    {
-                        continue;
-                    }
                     double r = Math.Sqrt((x + 0.5 - 656.0) * (x + 0.5 - 656.0) + (y + 0.5 - (720 - 352.75)) * (y + 0.5 - (720 - 352.75)));
-                    if (r >= 0.8 * radiusPx)
+                    Color32 p = sphere.Composite[y * 1280 + x];
+                    if (r < radiusPx - 2.0 && !FillLike(p, fillC))
                     {
-                        rimPx++;
+                        innerNotFill++;
                     }
-                    else
+                    if (p.a >= 200)
                     {
-                        innerOpaque++;
+                        outlinePx++;
+                        outlineOutside += r > radiusPx - 1.5 && r < radiusPx + lineR + 1.5 ? 0 : 1;
                     }
                 }
             }
-            t.Check(rimPx > 150 && innerOpaque == 0, $"{group}: near-opaque outline ({rimPx} px, alpha >= 220) only at the silhouette (inner {innerOpaque})");
-            Color32 edge = sphere[(720 - 1 - 352) * 1280 + 655 + (int)(radiusPx * 0.97)];
-            t.Check(edge.a >= 220 && Math.Abs(edge.r - rimC.r * 255f) <= 20f && Math.Abs(edge.g - rimC.g * 255f) <= 30f && Math.Abs(edge.b - rimC.b * 255f) <= 30f,
-                $"{group}: silhouette pixel {edge} ~ rim {rimC}");
-            t.Check(spherePx > 9000, $"{group}: sphere covered ({spherePx} px)");
+            t.Check(innerNotFill == 0, $"{group}: interior is one flat tint ({innerNotFill} other pixels)");
+            t.Check(outlineOutside == 0, $"{group}: opaque outline only in the band just outside the silhouette ({outlineOutside} stray px)");
+            t.Check(outlinePx > 2 * Math.PI * radiusPx * lineR * 0.6, $"{group}: continuous outline ({outlinePx} px)");
         }
+
+        // Nearer side owns a shared boundary: the near side's outline is drawn over the far side, the far side's outline is
+        // suppressed on the near side's pixels (and vice versa when depths swap).
+        foreach (bool leftNear in new[] { true, false })
+        {
+            UrdfMeshData leftQuad = Quad(new Vec3d(0, 0, leftNear ? 0.8 : 1.2), leftNear ? 0.05 : 0.075);
+            UrdfMeshData rightQuad = Quad(new Vec3d(leftNear ? 0.08 : 0.04, 0, leftNear ? 1.2 : 0.8), leftNear ? 0.08 : 0.04);
+            SyntheticRender pair = RenderBoth(k1280, new double[0], "plumb_bob", 1280, 720, 0, full, new[] { leftQuad, rightQuad },
+                new[] { UrdfMeshGroups.LeftArm, UrdfMeshGroups.RightArm });
+            // leftNear: left (near) u in [618, 693], right (far) [655.5, 735.5] -> shared boundary at u = 693 (left's edge).
+            // !leftNear: left (far) u in [618, 693], right (near) [655.5, 715.5] -> shared boundary at u = 655.5 (right's edge).
+            double boundary = leftNear ? 655.5 + 600 * 0.05 / 0.8 : 655.5;
+            Color32 nearSideOut = At(pair.Composite, 1280, 720, leftNear ? boundary + 0.5 * lineR : boundary - 0.5 * lineR, 352.25);
+            Color32 nearSideIn = At(pair.Composite, 1280, 720, leftNear ? boundary - 0.5 * lineR : boundary + 0.5 * lineR, 352.25);
+            Color nearLine = leftNear ? lineL : lineRc, nearFill = leftNear ? fillL : fillRc;
+            t.Check(nearSideOut.a >= 0.9f * 255f && Near(nearSideOut, nearLine, 14f),
+                $"{(leftNear ? "left" : "right")} near: its outline is drawn over the far side {nearSideOut}");
+            t.Check(FillLike(nearSideIn, nearFill), $"{(leftNear ? "left" : "right")} near: far side's outline suppressed on it {nearSideIn}");
+        }
+
+        // SBS: a link crossing the left eye's right border (and the right eye's right border) -> no outline along the
+        // image border and nothing at all in the other eye next to the mid line.
+        SyntheticRender sbs = RenderBoth(k1280, new double[0], "plumb_bob", 1280, 720, 0, new double[] { 0, 0, 0.5, 1 },
+            new[] { Quad(new Vec3d(0.9, 0, 1.0), 0.2) }, null, true);
+        int bleed = 0, borderLine = 0, borderFill = 0;
+        int sbsW = 2560;
+        int bleedCols = (int)Math.Ceiling(lineR + 1.2 * shadowR) + 4;
+        for (int y = 0; y < 720; y++)
+        {
+            for (int x = 1280; x < 1280 + bleedCols; x++)
+            {
+                bleed += sbs.Composite[y * sbsW + x].a > 0 || sbs.Mask[y * sbsW + x].a > 0 ? 1 : 0;
+            }
+            foreach (int x in new[] { 1279, 2559 })
+            {
+                if (sbs.Mask[y * sbsW + x].a == 255)
+                {
+                    borderFill++;
+                    borderLine += FillLike(sbs.Composite[y * sbsW + x], fillL) ? 0 : 1;
+                }
+            }
+        }
+        t.Check(sbs.W == 2560 && borderFill > 200, $"SBS: link reaches both eyes' right border ({borderFill} px)");
+        t.Check(bleed == 0, $"SBS: zero mask / outline pixels bleed across the mid line ({bleed})");
+        t.Check(borderLine == 0, $"SBS: no false outline along the view border ({borderLine})");
 
         // Guards on the GPU: a triangle crossing behind the camera and one reaching into the fold-back zone draw nothing.
         UrdfMeshData behind = new UrdfMeshData { Name = "behind", Positions = new[] { -0.1f, 0f, 1f, 0.1f, 0f, 1f, 0.3f, 0.1f, -0.5f }, Indices = new[] { 0, 1, 2 } };
-        RenderSynthetic(k1280, new double[0], "plumb_bob", 1280, 720, 0, new double[] { 0, 0, 1, 1 }, new[] { behind }, out int behindPx);
-        t.Check(behindPx == 0, $"triangle with a vertex behind the near plane: 0 fly-away pixels ({behindPx})");
+        SyntheticRender behindR = RenderBoth(k1280, new double[0], "plumb_bob", 1280, 720, 0, full, new[] { behind });
+        t.Check(behindR.Covered == 0 && behindR.Composite.All(p => p.a == 0), $"triangle with a vertex behind the near plane: 0 fly-away pixels ({behindR.Covered})");
         UrdfMeshData fold = new UrdfMeshData { Name = "fold", Positions = new[] { 0f, 0f, 1f, 0.05f, 0.02f, 1f, 1.6f, 0f, 1f }, Indices = new[] { 0, 1, 2 } };
-        RenderSynthetic(new double[] { 500, 0, 640, 0, 500, 360, 0, 0, 1 }, new[] { -0.5, 0, 0, 0 }, "plumb_bob", 1280, 720, 0,
-            new double[] { 0, 0, 1, 1 }, new[] { fold }, out int foldPx);
+        RenderSynthetic(new double[] { 500, 0, 640, 0, 500, 360, 0, 0, 1 }, new[] { -0.5, 0, 0, 0 }, "plumb_bob", 1280, 720, 0, full, new[] { fold }, out int foldPx);
         t.Check(foldPx == 0, $"triangle reaching the Brown-Conrady fold-back zone: 0 pixels ({foldPx})");
         UrdfMeshData near = new UrdfMeshData { Name = "near", Positions = new[] { -0.01f, -0.01f, 0.03f, 0.01f, -0.01f, 0.03f, 0f, 0.01f, 0.03f }, Indices = new[] { 0, 1, 2 } };
-        RenderSynthetic(k1280, new double[0], "plumb_bob", 1280, 720, 0, new double[] { 0, 0, 1, 1 }, new[] { near }, out int nearPx);
+        RenderSynthetic(k1280, new double[0], "plumb_bob", 1280, 720, 0, full, new[] { near }, out int nearPx);
         t.Check(nearPx == 0, $"geometry 3 cm in front of the lens (d435-like) not drawn ({nearPx})");
 
-        // Real G1 frame: GPU coverage == CPU projection of every vertex; torso/head never rendered.
+        // Real G1 frame: GPU mask coverage == CPU projection of every vertex; zero interior seams; torso/head never rendered.
         CalibrationBundle bundle = LoadRealBundle();
         float[] q = LoadRealFrame();
         UrdfMeshLibrary.ResetShared();
         t.Check(UrdfMeshOverlayRenderer.TryCreate(out UrdfMeshOverlayRenderer renderer, out string error), $"renderer from Resources ({error})");
+        RenderTexture sentinel = RenderTexture.GetTemporary(8, 8, 0);
+        RenderTexture previousActive = RenderTexture.active;
         try
         {
             t.Check(renderer.Library.Items.All(i => UrdfMeshGroups.IsDefaultRenderGroup(i.Group)), "renderer holds only arm/gripper meshes");
@@ -552,13 +723,23 @@ public static class UrdfOverlayMeshSelfTest
             foreach (int port in new[] { 12345, 12346, 12347 })
             {
                 t.Check(builder.BuildWithPositions(port, q, frame) == OverlayBuildResult.Ok && frame.Lines.Count == 0, $"{port}: mesh mode builds FK only");
+                RenderTexture.active = sentinel;
                 t.Check(renderer.Render(builder, port), $"{port}: rendered");
+                t.Check(RenderTexture.active == sentinel, $"{port}: active RenderTexture restored after the command buffer");
                 RenderTexture rt = renderer.Target;
                 CameraDef cam = bundle.FindCamera(port);
-                t.Check(rt.width == cam.Views[0].Width * (cam.StereoSbs ? 2 : 1) && rt.height == cam.Views[0].Height, $"{port}: RT matches video texture");
+                t.Check(rt.width == cam.Views[0].Width * (cam.StereoSbs ? 2 : 1) && rt.height == cam.Views[0].Height &&
+                        renderer.MaskTarget.width == rt.width && renderer.MaskTarget.height == rt.height, $"{port}: mask + overlay RT match the video texture");
+                t.Check(renderer.MaskTarget.antiAliasing == renderer.MsaaSamples && renderer.MaskTarget.depth >= 16 && rt.antiAliasing == 1 && rt.useMipMap,
+                    $"{port}: MSAA depth-tested mask, mipmapped single-sample overlay (mask aa={renderer.MaskTarget.antiAliasing} depth={renderer.MaskTarget.depth}, overlay aa={rt.antiAliasing} mips={rt.useMipMap})");
+                Color32[] mask = UrdfMeshOverlayTestKit.Readback(renderer.MaskTarget);
                 Color32[] px = UrdfMeshOverlayTestKit.Readback(rt);
-                double agreement = Agreement(builder, renderer, cam, px, rt.width, rt.height, out int projected);
+                double agreement = Agreement(builder, renderer, cam, mask, rt.width, rt.height, out int projected);
                 t.Check(projected > 200 && agreement >= 0.98, $"{port}: GPU vertex shader agrees with C# OpenCV projection ({agreement:P2} of {projected} vertices)");
+                Vector2 rtOutline = renderer.LastOutlinePx;
+                int seams = UrdfMeshOverlayTestKit.CountInteriorSeams(mask, px, rt.width, rt.height, (int)Math.Ceiling(rtOutline.x + 1.2 * rtOutline.y) + 2, out int interiorPx);
+                t.Check(interiorPx > 500 && seams == 0, $"{port}: zero interior seams ({seams} of {interiorPx} interior pixels)");
+                t.Check(px.Count(p => p.a >= 200) > 100, $"{port}: unified outline present");
                 if (cam.StereoSbs)
                 {
                     t.Check(renderer.LastViewsRendered == 2, "SBS: both eyes rendered into one RT");
@@ -566,14 +747,33 @@ public static class UrdfOverlayMeshSelfTest
             }
             int before = renderer.RenderCount;
             renderer.ReleaseTarget();
-            t.Check(renderer.Target == null && renderer.RenderCount == before, "release frees the RT");
+            t.Check(renderer.Target == null && renderer.MaskTarget == null && renderer.RenderCount == before, "release frees both RTs");
         }
         finally
         {
+            RenderTexture.active = previousActive;
+            RenderTexture.ReleaseTemporary(sentinel);
             renderer?.Dispose();
         }
         note = $"max_centroid_err_px={_maxCentroidErrorPx:F3} device={SystemInfo.graphicsDeviceType} uvTop={SystemInfo.graphicsUVStartsAtTop} reversedZ={SystemInfo.usesReversedZBuffer}";
         return t.Checks;
+    }
+
+    /// <summary>Composite pixel at OpenCV view pixel (u, v) of a single-view 1280 x 720 render.</summary>
+    private static Color32 At(Color32[] px, int w, int h, double u, double v)
+    {
+        int x = (int)Math.Floor(u + 0.5), y = h - 1 - (int)Math.Floor(v + 0.5);
+        return px[y * w + x];
+    }
+
+    private static bool FillLike(Color32 c, Color fill)
+    {
+        return Math.Abs(c.a - fill.a * 255f) <= 3f && Near(c, fill, 6f);
+    }
+
+    private static bool Near(Color32 c, Color reference, float tolerance)
+    {
+        return Math.Abs(c.r - reference.r * 255f) <= tolerance && Math.Abs(c.g - reference.g * 255f) <= tolerance && Math.Abs(c.b - reference.b * 255f) <= tolerance;
     }
 
     private static double Agreement(CalibrationOverlayBuilder builder, UrdfMeshOverlayRenderer renderer, CameraDef cam, Color32[] px, int w, int h, out int projected)
@@ -678,7 +878,7 @@ public static class UrdfOverlayMeshSelfTest
                 {
                     continue;
                 }
-                const int a = 1; // binary coverage (Fresnel alpha varies across the quad)
+                const int a = 1; // binary mask coverage
                 double xN = (x + 0.5) / rtW;
                 if (xN < uvRect[0] || xN > uvRect[0] + uvRect[2])
                 {
@@ -698,14 +898,40 @@ public static class UrdfOverlayMeshSelfTest
         t.Check(outside == 0, $"{name}: nothing drawn outside the view's uv_rect");
     }
 
+    private sealed class SyntheticRender
+    {
+        public Color32[] Mask;
+        public Color32[] Composite;
+        public int Covered;
+        public int W;
+        public int H;
+        public CameraProjectionModel Cpu;
+    }
+
     private static Color32[] RenderSynthetic(double[] k, double[] d, string model, int w, int h, int rotation, double[] uvRect, UrdfMeshData[] meshes, out int covered)
     {
         return RenderSynthetic(k, d, model, w, h, rotation, uvRect, meshes, out covered, out _, out _, out _);
     }
 
-    /// <summary>Renders meshes expressed directly in the camera optical frame through the production renderer + shader.</summary>
+    /// <summary>Mask pixels of a synthetic render (coverage = mask alpha &gt; 0).</summary>
     private static Color32[] RenderSynthetic(double[] k, double[] d, string model, int w, int h, int rotation, double[] uvRect, UrdfMeshData[] meshes,
-        out int covered, out CameraProjectionModel cpuModel, out int rtW, out int rtH, string partGroup = UrdfMeshGroups.LeftGripper)
+        out int covered, out CameraProjectionModel cpuModel, out int rtW, out int rtH)
+    {
+        SyntheticRender r = RenderBoth(k, d, model, w, h, rotation, uvRect, meshes);
+        covered = r.Covered;
+        cpuModel = r.Cpu;
+        rtW = r.W;
+        rtH = r.H;
+        return r.Mask;
+    }
+
+    /// <summary>
+    /// Renders meshes expressed directly in the camera optical frame through the production renderer + shaders.
+    /// <paramref name="groups"/>: part group per mesh (default left_gripper). <paramref name="sbs"/>: adds a second view
+    /// (same optical frame) at uv_rect [0.5, 0, 0.5, 1] next to <paramref name="uvRect"/>.
+    /// </summary>
+    private static SyntheticRender RenderBoth(double[] k, double[] d, string model, int w, int h, int rotation, double[] uvRect, UrdfMeshData[] meshes,
+        string[] groups = null, bool sbs = false)
     {
         string fmt(double x) => x.ToString("R", CultureInfo.InvariantCulture);
         StringBuilder json = new StringBuilder();
@@ -713,15 +939,19 @@ public static class UrdfOverlayMeshSelfTest
         StringBuilder manifest = new StringBuilder("{\"schema_version\":1,\"units\":\"meters\",\"links\":[");
         for (int i = 0; i < meshes.Length; i++)
         {
+            string group = groups != null && i < groups.Length ? groups[i] : UrdfMeshGroups.LeftGripper;
             meshes[i].Name = $"probe_{i}.obj";
             json.Append(i > 0 ? "," : string.Empty).Append($"{{\"name\":\"j{i}\",\"type\":\"fixed\",\"parent_link\":\"cam\",\"child_link\":\"probe_{i}\"}}");
-            manifest.Append(i > 0 ? "," : string.Empty).Append($"{{\"link_name\":\"probe_{i}\",\"mesh_file\":\"probe_{i}.obj\",\"part_group\":\"{partGroup}\",\"default_visible\":true}}");
+            manifest.Append(i > 0 ? "," : string.Empty).Append($"{{\"link_name\":\"probe_{i}\",\"mesh_file\":\"probe_{i}.obj\",\"part_group\":\"{group}\",\"default_visible\":true}}");
         }
         json.Append(",{\"name\":\"jopt\",\"type\":\"fixed\",\"parent_link\":\"cam\",\"child_link\":\"opt\"}");
         manifest.Append("]}");
-        json.Append($"],\"cameras\":[{{\"port\":1,\"stereo_sbs\":{(uvRect[2] < 1 ? "true" : "false")},\"views\":[{{\"eye\":\"x\",\"optical_link\":\"opt\",\"width\":{w},\"height\":{h},");
-        json.Append($"\"uv_rect\":[{string.Join(",", uvRect.Select(fmt))}],\"K\":[{string.Join(",", k.Select(fmt))}],\"D\":[{string.Join(",", d.Select(fmt))}],");
-        json.Append($"\"distortion_model\":\"{model}\",\"image_rotation\":{rotation}}}]}}]}}");
+        string View(string eye, double[] rect) =>
+            $"{{\"eye\":\"{eye}\",\"optical_link\":\"opt\",\"width\":{w},\"height\":{h}," +
+            $"\"uv_rect\":[{string.Join(",", rect.Select(fmt))}],\"K\":[{string.Join(",", k.Select(fmt))}],\"D\":[{string.Join(",", d.Select(fmt))}]," +
+            $"\"distortion_model\":\"{model}\",\"image_rotation\":{rotation}}}";
+        string views = sbs ? View("left", uvRect) + "," + View("right", new double[] { 0.5, 0, 0.5, 1 }) : View("x", uvRect);
+        json.Append($"],\"cameras\":[{{\"port\":1,\"stereo_sbs\":{(uvRect[2] < 1 ? "true" : "false")},\"views\":[{views}]}}]}}");
         CalibrationBundle bundle = CalibrationBundleParser.Parse(json.ToString());
         CalibrationOverlayBuilder builder = new CalibrationOverlayBuilder { EmitSkeleton = false };
         builder.SetBundle(bundle);
@@ -730,20 +960,26 @@ public static class UrdfOverlayMeshSelfTest
             throw new InvalidOperationException(string.Join("; ", builder.ModelErrors));
         }
         builder.BuildWithPositions(1, new float[0], new OverlayFrame());
-        builder.TryGetModel(bundle.Cameras[0].Views[0], out cpuModel);
+        builder.TryGetModel(bundle.Cameras[0].Views[0], out CameraProjectionModel cpuModel);
         UrdfMeshLibrary lib = UrdfMeshLibrary.Build(UrdfMeshManifest.Parse(manifest.ToString()), meshes);
-        UrdfMeshOverlayRenderer renderer = new UrdfMeshOverlayRenderer(lib, Resources.Load<Shader>(UrdfMeshOverlayRenderer.ShaderResource));
+        UrdfMeshOverlayRenderer renderer = new UrdfMeshOverlayRenderer(lib, Resources.Load<Shader>(UrdfMeshOverlayRenderer.ShaderResource),
+            Resources.Load<Shader>(UrdfMeshOverlayRenderer.CompositeShaderResource));
         try
         {
             if (!renderer.Render(builder, 1))
             {
                 throw new InvalidOperationException("synthetic render failed");
             }
-            rtW = renderer.Target.width;
-            rtH = renderer.Target.height;
-            Color32[] px = UrdfMeshOverlayTestKit.Readback(renderer.Target);
-            covered = px.Count(p => p.a > 0);
-            return px;
+            SyntheticRender result = new SyntheticRender
+            {
+                W = renderer.Target.width,
+                H = renderer.Target.height,
+                Cpu = cpuModel,
+                Mask = UrdfMeshOverlayTestKit.Readback(renderer.MaskTarget),
+                Composite = UrdfMeshOverlayTestKit.Readback(renderer.Target),
+            };
+            result.Covered = result.Mask.Count(p => p.a > 0);
+            return result;
         }
         finally
         {

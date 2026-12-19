@@ -31,38 +31,50 @@ arrives inside the existing H.264 video streams. No extra port is used.
    - When a frame references a hash whose bundle has not arrived yet, the window shows `Calib: waiting IDR`
      and draws nothing.
    - `calib_available=0` together with `calib_hash32=0` shows `Calib: N/A`.
-4. 3D mesh overlay (default since 1.2.0-urdf.2). `UrdfMeshOverlayRenderer` draws translucent URDF
-   meshes of the `left_arm`, `right_arm`, `left_gripper` and `right_gripper` groups. The `torso` and `head`
-   groups are never drawn.
+4. 3D URDF overlay (default since 1.2.0-urdf.2; unified silhouette style since 1.2.0-urdf.3 / versionCode 16).
+   It is built from the meshes of the `left_arm`, `right_arm`, `left_gripper` and `right_gripper` groups.
+   The `torso` and `head` groups are never loaded or drawn. Rendering has three layers:
    - Assets: `Assets/Resources/UrdfOverlay/g1_dex1_mesh_manifest.json` (the full manifest) and
      `g1_dex1_meshes.bytes` (XRM1 pack, 17 meshes, 68,752 triangles, raw URDF meters). Bake them with
      `XRBT_URDF_MESH_SRC=<dir with mesh_manifest.json> ... -executeMethod UrdfMeshAssetBaker.BakeBatch`.
      The OBJs are parsed by the baker, never by Unity's model importer, which would mirror X.
-   - The CPU only builds `camera_from_mesh` (double-precision FK, then the inverse optical frame, then the
-     visual origin and scale). `UrdfGhostMesh.shader` applies the exact OpenCV lens model in the vertex
-     shader: plumb_bob or rational with prism and tilt, or equidistant. It then applies
-     `image_rotation=180` and the SBS `uv_rect`, and writes into one RenderTexture the size of the video.
-     A RawImage child of the overlay graphic displays it, with `raycastTarget=false`.
+   - Layer 1, arm mask (`UrdfGhostMesh.shader`, pass `URDF_MASK`). The CPU only builds `camera_from_mesh`
+     (double-precision FK, then the inverse optical frame, then the visual origin and scale). The vertex
+     shader applies the exact OpenCV lens model: plumb_bob or rational with prism and tilt, or equidistant.
+     It then applies `image_rotation=180` and the SBS `uv_rect`. Each link is drawn once, flat and unlit,
+     into a video-sized MSAA mask RT with `ZWrite On` and `ZTest LEqual`. Left arm + left gripper write
+     R=1, and right arm + right gripper write G=1. B holds the nearest depth (z / 2.5 m). All links of one
+     side become one seamless region, with no per-link seams, screw holes or inner wall lines.
    - Per-vertex guards: z ≥ 4 cm; undistorted |x/z|, |y/z| ≤ 1.25 × the image half-extent; r inside the
      monotonic domain; radial factor > 0.2; d(r_d)/dr > 0; fisheye θ within its domain. Any triangle with
-     an invalid vertex is dropped, and nothing is drawn outside its own view's rect.
-   - Pass 0 is a depth-only Z-prepass. Pass 1 is the shell (`ZWrite Off`, `ZTest Equal`, Fresnel rim and
-     silhouette band), so each pixel shades only its nearest surface.
-   - High-contrast palette (since 1.2.0-urdf.3): `left_arm` and `left_gripper` use a fluorescent orange `#FF4500`
-     fill, `right_arm` and `right_gripper` a magenta `#FF00A8` fill. Fill alpha is 0.36 for arms and 0.40 for
-     grippers, with only mild shading (0.85–1.0), so the fill never looks grey. The outline is a sharp,
-     near-opaque (alpha 0.95) Fresnel rim: `#FF7A00`/`#FF9E2C` on the left and `#FF4FD0`/`#FF80DF` on the right.
-     Its shape comes from `_RimShape` = (band 0.58–0.74 in 1−|n·v|, Fresnel power 3, gain 0.55), and it
-     stays crisp over white floors, silver links and black Dex1 fingers.
-   - Active joint markers (`UrdfJointMarkerSet` + `UrdfJointMarkerGraphic`): every non-fixed joint whose
-     child link is in `left_arm`, `right_arm`, `left_gripper` or `right_gripper` gets a marker, 18 on G1 + Dex1.
-     `torso` and `head` joints never get one. Each marker sits at the joint origin, projected with the same
-     C# OpenCV model (4 cm near plane, 1.25× frustum, distortion-domain guards, image bounds, pixel-center
-     convention of the shader). It is drawn as a `#FFF500` disc with a white core and a dark ring, clipped
-     to its own view rect. The marker layer is the last child of the overlay, so it draws above the shell. It
-     has `raycastTarget=false` and shows and hides together with `URDF ON/OFF`.
-   - The RT is rendered only when the displayed frame's SEI metadata, the bundle or the toggle changes.
-     When the overlay is OFF the RT is released and nothing is rendered. The 2D skeleton remains as a
+     an invalid vertex is dropped. Fragments outside their own view's rect are discarded, so each SBS eye
+     only writes its own half of the mask.
+   - Layer 2, silhouette composite (`UrdfSilhouetteComposite.shader`, pass `URDF_SILHOUETTE`). A
+     `CommandBuffer.Blit` turns the mask into the final straight-alpha overlay RT, which is mipmapped and
+     trilinear for clean minification in the headset. `RenderTexture.active` is restored afterwards. Inside
+     a side, it draws one flat light tint (alpha 0.18). Outside the whole side silhouette, it draws a crisp
+     outline (alpha 0.95, smoothstep anti-aliased): electric cyan `#22D3EE` for the left side and warm
+     orange `#F97316` for the right. The outline comes from a disc dilation of the mask (25 taps, or 53 near
+     an edge). A soft dark contour shadow (`#05080C`, alpha 0.34, ~1 unit) sits under and just outside it.
+     Where the two sides touch, the nearer side owns the boundary, judged from the mask depth. Every
+     neighbourhood tap is clamped to its own view rect, so there is no false line at the SBS mid line or
+     along the image border.
+   - Sizes are in units of the 800 × 450 reference video rect: outline 2.4, shadow 1.0, centerline 1.6,
+     marker disc radius 3.0 inside a 1.2-unit dark ring, white center dot 0.9. The RT scale is
+     `max(w/800, h/450)` pixels per unit: 3.2 for the head SBS RT and 1.07 for a wrist RT.
+   - Layer 3, centerline and joint markers (`UrdfJointMarkerSet` + `UrdfJointMarkerGraphic`). The joint set
+     is every non-fixed joint whose child link is in an arm or gripper group: 18 on G1 + Dex1, never `torso`
+     or `head`. Each joint links to its nearest active ancestor in the set, walking up through fixed joints,
+     which gives the chain shoulder → elbow → wrist → Dex1 fingers. The chain starts at `shoulder_pitch`, so
+     no line ever reaches the torso. Each link is subdivided 8× in 3D and projected with the exact C#
+     OpenCV model (4 cm near plane, 1.25× frustum, distortion-domain guards, the shader's pixel-center
+     convention). The lines therefore bend with the lens distortion, and they are clipped to their own
+     view rect. Joint dots are drawn only when the joint origin lands inside the image. Each dot has a sharp
+     dark ring, a saturated cyan or orange disc and a fine white center dot. All edges are feathered, giving
+     a linear 0.8-unit alpha ramp. The layer is the last child of the overlay, has `raycastTarget=false`,
+     and shows and hides together with `URDF ON/OFF`.
+   - Both RTs are rendered only when the displayed frame's SEI metadata, the bundle or the toggle changes.
+     When the overlay is OFF both RTs are released and nothing is rendered. The 2D skeleton remains as a
      fallback when there is no GPU, no mesh pack or no shader. It also hides `torso`/`head`/leg edges and
      clips segments to the same 4 cm and 1.25× frustum, which removes the old NORMAL left-eye diagonal
      `torso_link → d435_link`.
@@ -80,7 +92,8 @@ arrives inside the existing H.264 video streams. No extra port is used.
 Unity -batchmode -nographics -projectPath . -buildTarget Android \
   -executeMethod UrdfOverlayTestRunner.RunAll -quit -logFile -
 
-# Same, with a GPU (Metal): adds the UrdfGhostMesh shader checks (sub-pixel projection vs C#, Z-prepass, guards)
+# Same, with a GPU (Metal): adds the mask + silhouette shader checks (sub-pixel projection vs C#, depth test,
+# zero interior seams, outline/shadow profile, depth ownership, SBS mid-line isolation, guards)
 Unity -batchmode -projectPath . -buildTarget Android -executeMethod UrdfOverlayTestRunner.RunAll -quit -logFile -
 
 # Real G1 3D overlay re-run + comparison sheets

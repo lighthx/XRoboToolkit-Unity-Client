@@ -63,58 +63,205 @@ public static class UrdfMeshOverlayTestKit
     }
 
     /// <summary>
-    /// Offline twin of UrdfJointMarkerGraphic: alpha-composites the joint markers (dark ring, #FFF500 disc, white core)
-    /// over a straight-alpha RGBA buffer (pixel [0] = bottom-left). Radii scale with the texture width exactly like the
-    /// UI layer scales with the displayed video rect (reference 800 px); 4x4 supersampled, clipped to each view rect.
+    /// Offline twin of UrdfJointMarkerGraphic (layer 3): alpha-composites the feathered arm centerlines and the layered
+    /// joint markers (dark ring, side-colored disc, white center dot) over a straight-alpha RGBA buffer (pixel [0] =
+    /// bottom-left). Sizes use the same reference units as the UI layer (UrdfOverlayStyle.UnitScale of the buffer),
+    /// the same linear feather coverage and the same per-view clipping.
     /// </summary>
-    public static Color32[] WithJointMarkers(Color32[] overlay, int width, int height, System.Collections.Generic.IReadOnlyList<JointMarker> markers)
+    public static Color32[] WithJointMarkers(Color32[] overlay, int width, int height, System.Collections.Generic.IReadOnlyList<JointMarker> markers,
+        System.Collections.Generic.IReadOnlyList<JointSegment> segments = null)
     {
-        Color32[] px = (Color32[])overlay.Clone();
-        float scale = width / JointMarkerStyle.ReferenceWidthPx;
-        float[] radii = { JointMarkerStyle.OutlineRadiusPx * scale, JointMarkerStyle.FillRadiusPx * scale, JointMarkerStyle.CoreRadiusPx * scale };
-        Color[] colors = { JointMarkerStyle.OutlineColor, JointMarkerStyle.FillColor, JointMarkerStyle.CoreColor };
-        foreach (JointMarker m in markers)
+        Color[] px = new Color[overlay.Length];
+        for (int i = 0; i < px.Length; i++)
         {
-            float cx = m.Position.x * width, cy = m.Position.y * height;
-            float x0c = m.ClipRect.x * width, y0c = m.ClipRect.y * height, x1c = m.ClipRect.z * width, y1c = m.ClipRect.w * height;
-            for (int layer = 0; layer < 3; layer++)
+            px[i] = overlay[i];
+        }
+        float unit = UrdfOverlayStyle.UnitScale(width, height);
+        float feather = UrdfOverlayStyle.FeatherUnits * unit;
+        if (segments != null)
+        {
+            float halfW = 0.5f * UrdfOverlayStyle.CenterlineWidthUnits * unit;
+            for (int side = 0; side < 2; side++)
             {
-                float r = radii[layer];
-                int xs = Math.Max(0, (int)Math.Floor(cx - r)), xe = Math.Min(width - 1, (int)Math.Ceiling(cx + r));
-                int ys = Math.Max(0, (int)Math.Floor(cy - r)), ye = Math.Min(height - 1, (int)Math.Ceiling(cy + r));
-                for (int y = ys; y <= ye; y++)
+                float[] cov = new float[px.Length];
+                bool any = false;
+                foreach (JointSegment s in segments)
                 {
-                    for (int x = xs; x <= xe; x++)
+                    if (UrdfOverlayStyle.Side(s.Slot) != side)
                     {
-                        int inside = 0;
-                        for (int sy = 0; sy < 4; sy++)
+                        continue;
+                    }
+                    Vector2 a = s.A, b = s.B;
+                    if (!UrdfJointMarkerSet.ClipSegment(ref a, ref b, s.ClipRect))
+                    {
+                        continue;
+                    }
+                    Vector2 pa = new Vector2(a.x * width, a.y * height), pb = new Vector2(b.x * width, b.y * height);
+                    Vector2 d = pb - pa;
+                    float len = d.magnitude;
+                    if (len < 1e-4f)
+                    {
+                        continue;
+                    }
+                    Vector2 dir = d / len;
+                    float reach = halfW + feather;
+                    int xs = Math.Max(0, (int)Math.Floor(Math.Min(pa.x, pb.x) - reach)), xe = Math.Min(width - 1, (int)Math.Ceiling(Math.Max(pa.x, pb.x) + reach));
+                    int ys = Math.Max(0, (int)Math.Floor(Math.Min(pa.y, pb.y) - reach)), ye = Math.Min(height - 1, (int)Math.Ceiling(Math.Max(pa.y, pb.y) + reach));
+                    for (int y = ys; y <= ye; y++)
+                    {
+                        for (int x = xs; x <= xe; x++)
                         {
-                            for (int sx = 0; sx < 4; sx++)
+                            Vector2 p = new Vector2(x + 0.5f, y + 0.5f);
+                            if (!InClip(p, s.ClipRect, width, height))
                             {
-                                float px0 = x + (sx + 0.5f) / 4f, py0 = y + (sy + 0.5f) / 4f;
-                                if (px0 < x0c || px0 > x1c || py0 < y0c || py0 > y1c)
-                                {
-                                    continue;
-                                }
-                                float dx = px0 - cx, dy = py0 - cy;
-                                inside += dx * dx + dy * dy <= r * r ? 1 : 0;
+                                continue;
+                            }
+                            Vector2 rel = p - pa;
+                            float t = Vector2.Dot(rel, dir);
+                            if (t < 0f || t > len)
+                            {
+                                continue;
+                            }
+                            float dist = Mathf.Abs(rel.x * dir.y - rel.y * dir.x);
+                            float c = UrdfOverlayStyle.EdgeCoverage(dist, halfW, feather);
+                            if (c > cov[y * width + x])
+                            {
+                                cov[y * width + x] = c;
+                                any = true;
                             }
                         }
-                        if (inside == 0)
-                        {
-                            continue;
-                        }
-                        float a = colors[layer].a * inside / 16f;
-                        Color dst = px[y * width + x];
-                        float outA = a + dst.a * (1f - a);
-                        Color rgb = outA > 1e-6f ? (colors[layer] * a + dst * dst.a * (1f - a)) / outA : Color.clear;
-                        rgb.a = outA;
-                        px[y * width + x] = rgb;
+                    }
+                }
+                if (!any)
+                {
+                    continue;
+                }
+                Color lineColor = UrdfOverlayStyle.LineColors[side];
+                for (int i = 0; i < px.Length; i++)
+                {
+                    if (cov[i] > 0f)
+                    {
+                        px[i] = Over(px[i], lineColor, UrdfOverlayStyle.CenterlineAlpha * cov[i]);
                     }
                 }
             }
         }
-        return px;
+        foreach (JointMarker m in markers)
+        {
+            Vector2 c = new Vector2(m.Position.x * width, m.Position.y * height);
+            float[] radii =
+            {
+                UrdfOverlayStyle.MarkerRingOuterRadiusUnits * unit, UrdfOverlayStyle.MarkerDiscRadiusUnits * unit, UrdfOverlayStyle.MarkerCoreRadiusUnits * unit,
+            };
+            Color[] colors = { UrdfOverlayStyle.MarkerRingColor, UrdfOverlayStyle.SideColor(m.Slot), UrdfOverlayStyle.MarkerCoreColor };
+            for (int layer = 0; layer < 3; layer++)
+            {
+                float r = radii[layer] + feather;
+                int xs = Math.Max(0, (int)Math.Floor(c.x - r)), xe = Math.Min(width - 1, (int)Math.Ceiling(c.x + r));
+                int ys = Math.Max(0, (int)Math.Floor(c.y - r)), ye = Math.Min(height - 1, (int)Math.Ceiling(c.y + r));
+                for (int y = ys; y <= ye; y++)
+                {
+                    for (int x = xs; x <= xe; x++)
+                    {
+                        Vector2 p = new Vector2(x + 0.5f, y + 0.5f);
+                        if (!InClip(p, m.ClipRect, width, height))
+                        {
+                            continue;
+                        }
+                        float cov = UrdfOverlayStyle.EdgeCoverage((p - c).magnitude, radii[layer], feather);
+                        if (cov > 0f)
+                        {
+                            px[y * width + x] = Over(px[y * width + x], colors[layer], colors[layer].a * cov);
+                        }
+                    }
+                }
+            }
+        }
+        Color32[] result = new Color32[px.Length];
+        for (int i = 0; i < px.Length; i++)
+        {
+            result[i] = px[i];
+        }
+        return result;
+    }
+
+    private static bool InClip(Vector2 p, Vector4 clip, int width, int height)
+    {
+        return p.x >= clip.x * width && p.x <= clip.z * width && p.y >= clip.y * height && p.y <= clip.w * height;
+    }
+
+    /// <summary>Straight-alpha source-over of <paramref name="src"/> (rgb) with alpha <paramref name="a"/> onto <paramref name="dst"/>.</summary>
+    private static Color Over(Color dst, Color src, float a)
+    {
+        float outA = a + dst.a * (1f - a);
+        if (outA <= 1e-6f)
+        {
+            return Color.clear;
+        }
+        Color rgb = (src * a + dst * dst.a * (1f - a)) / outA;
+        rgb.a = outA;
+        return rgb;
+    }
+
+    /// <summary>
+    /// "Zero internal seams" check: for every pixel whose (2 radius + 1)^2 neighborhood in the arm mask is fully covered by
+    /// one side only (deep inside a side silhouette, far from any outline), the final overlay must be exactly the flat
+    /// fill tint of that side. Returns the number of interior pixels that are not (seams, rims, joint lines, holes).
+    /// </summary>
+    public static int CountInteriorSeams(Color32[] mask, Color32[] overlay, int width, int height, int radius, out int interior)
+    {
+        interior = 0;
+        int seams = 0;
+        for (int side = 0; side < 2; side++)
+        {
+            Color fill = UrdfOverlayStyle.FillColors[side];
+            int[] full = new int[mask.Length];
+            for (int i = 0; i < mask.Length; i++)
+            {
+                byte own = side == 0 ? mask[i].r : mask[i].g, other = side == 0 ? mask[i].g : mask[i].r;
+                full[i] = own == 255 && other == 0 ? 1 : 0;
+            }
+            int[] horizontal = BoxAll(full, width, height, radius, true);
+            int[] eroded = BoxAll(horizontal, width, height, radius, false);
+            for (int i = 0; i < mask.Length; i++)
+            {
+                if (eroded[i] == 0)
+                {
+                    continue;
+                }
+                interior++;
+                Color32 o = overlay[i];
+                bool ok = Math.Abs(o.a - fill.a * 255f) <= 3f && Math.Abs(o.r - fill.r * 255f) <= 6f && Math.Abs(o.g - fill.g * 255f) <= 6f &&
+                          Math.Abs(o.b - fill.b * 255f) <= 6f;
+                seams += ok ? 0 : 1;
+            }
+        }
+        return seams;
+    }
+
+    /// <summary>1 where every value in the 1D window [-radius, radius] (row or column) is 1 (out-of-image counts as 0).</summary>
+    private static int[] BoxAll(int[] src, int width, int height, int radius, bool horizontal)
+    {
+        int[] dst = new int[src.Length];
+        int lines = horizontal ? height : width, len = horizontal ? width : height;
+        int[] prefix = new int[len + 1];
+        for (int l = 0; l < lines; l++)
+        {
+            for (int k = 0; k < len; k++)
+            {
+                prefix[k + 1] = prefix[k] + src[horizontal ? l * width + k : k * width + l];
+            }
+            for (int k = 0; k < len; k++)
+            {
+                int a = k - radius, b = k + radius;
+                if (a < 0 || b >= len)
+                {
+                    continue;
+                }
+                dst[horizontal ? l * width + k : k * width + l] = prefix[b + 1] - prefix[a] == 2 * radius + 1 ? 1 : 0;
+            }
+        }
+        return dst;
     }
 
     public static string WritePng(Color32[] px, int width, int height, string directory, string fileName)

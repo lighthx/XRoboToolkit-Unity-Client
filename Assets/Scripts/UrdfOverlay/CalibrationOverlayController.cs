@@ -6,9 +6,10 @@ using XRoboToolkit.UrdfOverlay;
 /// <summary>
 /// Per-window glue: binds the displayed frame's SEI Type A metadata to the CALIB_BUNDLE whose
 /// calib_hash32 it references (SEI Type B, cached by hash), runs FK and draws the overlay:
-/// primarily the translucent 3D URDF mesh shell (UrdfMeshOverlayRenderer -> RenderTexture shown by
-/// the non-raycast MeshImage that mirrors the VideoImage rect), with the 2D skeleton graphic as the
-/// fallback when the mesh pack / shader is unavailable. Also drives the external URDF toggle button
+/// primarily the 3D URDF silhouette overlay (UrdfMeshOverlayRenderer: per-side arm mask -> unified outline
+/// + light tint RenderTexture shown by the non-raycast MeshImage that mirrors the VideoImage rect) plus the
+/// centerline / joint marker layer, with the 2D skeleton graphic as the fallback when the mesh pack / shader
+/// is unavailable. Also drives the external URDF toggle button
 /// and the calibration version / verify badge (both outside the video rect).
 /// </summary>
 public sealed class CalibrationOverlayController : MonoBehaviour
@@ -232,7 +233,7 @@ public sealed class CalibrationOverlayController : MonoBehaviour
         }
     }
 
-    /// <summary>Projects the active arm / gripper joints (same FK + OpenCV model + clipping as the shell) into the marker layer.</summary>
+    /// <summary>Projects the active arm / gripper joints and centerlines (same FK + OpenCV model + clipping as the silhouette) into the marker layer.</summary>
     private void UpdateJointMarkers(int port)
     {
         if (JointMarkers == null)
@@ -245,7 +246,7 @@ public sealed class CalibrationOverlayController : MonoBehaviour
         }
         _markerSet.Bind(_builder.Bundle, _markerLinkGroups);
         LastMarkerCount = _markerSet.Build(_builder, _builder.Bundle?.FindCamera(port));
-        JointMarkers.SetMarkers(_markerSet.Markers);
+        JointMarkers.SetMarkers(_markerSet.Markers, _markerSet.Segments);
     }
 
     private bool EnsureMeshRenderer()

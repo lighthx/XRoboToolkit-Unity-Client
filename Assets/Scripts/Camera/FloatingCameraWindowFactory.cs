@@ -784,8 +784,8 @@ public static class FloatingCameraWindowFactory
         overlayGraphic.TrackedVideoRect = videoObj.GetComponent<RectTransform>();
         overlayGraphic.SyncToTrackedRect();
 
-        // Translucent 3D URDF mesh overlay (RenderTexture from UrdfMeshOverlayRenderer). Child of the
-        // overlay graphic -> identical aspect-fit rect as VideoImage; never a raycast target.
+        // URDF silhouette overlay (unified outline + light tint RenderTexture from UrdfMeshOverlayRenderer). Child
+        // of the overlay graphic -> identical aspect-fit rect as VideoImage; never a raycast target.
         GameObject meshOverlayObj = CreateUiObject("UrdfMeshOverlay", overlayObj.transform);
         StretchFill(meshOverlayObj.GetComponent<RectTransform>());
         RawImage meshOverlayImage = meshOverlayObj.AddComponent<RawImage>();
@@ -796,7 +796,7 @@ public static class FloatingCameraWindowFactory
         meshOverlayImage.texture = null;
         meshOverlayImage.enabled = false;
 
-        // Active arm / gripper joint markers: last child of the overlay -> drawn above the 3D shell; never a
+        // Arm centerlines + active joint markers: last child of the overlay -> drawn above the silhouette; never a
         // raycast target (dragging the window through the video keeps working).
         GameObject jointMarkerObj = CreateUiObject("UrdfJointMarkers", overlayObj.transform);
         StretchFill(jointMarkerObj.GetComponent<RectTransform>());

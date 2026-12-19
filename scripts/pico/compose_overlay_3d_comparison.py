@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Lays out the 3D URDF overlay comparison sheets from UrdfMeshOverlayComparison outputs.
 
-Every overlay pixel comes from the Unity C# FK + UrdfGhostMesh shader render (raw/*_overlay_rgba.png,
-raw/*_composite.png); this script only arranges panels and prints labels / metrics.
+Every overlay pixel comes from the Unity C# FK + UrdfGhostMesh mask + UrdfSilhouetteComposite render plus the
+centerline / joint-marker layer (raw/*_overlay_rgba.png, raw/*_composite.png); this script only arranges panels
+and prints labels / metrics.
 
 usage: compose_overlay_3d_comparison.py <client-overlay-3d dir> <interop dir with head_frame0.png>
 """
@@ -71,11 +72,12 @@ def main():
     canvas = Image.new("RGB", (width + 40, 150 + 2 * (row_h + 70)), BG)
     d = ImageDraw.Draw(canvas)
     n45, i45 = run_of(metrics, "normal", 12345), run_of(metrics, "injected", 12345)
-    d.text((20, 18), "Real G1 3D URDF Ghost Overlay (C# FK + UrdfGhostMesh OpenCV-distortion vertex shader) - Head SBS 12345",
+    d.text((20, 18), "Real G1 URDF Silhouette Overlay (C# FK + OpenCV-distortion arm mask + screen-space unified outline) - Head SBS 12345",
            font=font(34), fill=FG)
     d.text((20, 66),
-           f"L #FF4500 / R #FF00A8 shells + sharp Fresnel rim, #FFF500 joint markers "
-           f"({n45.get('joint_markers', 0)} / {i45.get('joint_markers', 0)}) | no torso/head | "
+           f"L #22D3EE / R #F97316 unified outline + soft contour shadow + 18% tint | centerline + joints "
+           f"({n45.get('joint_markers', 0)} / {i45.get('joint_markers', 0)}) | interior seams "
+           f"{n45.get('interior_seam_px', 0)} / {i45.get('interior_seam_px', 0)} px | no torso/head | "
            f"{metrics['graphics_device']} | GPU vs C# agreement {n45['gpu_cpu_agreement'] * 100:.1f}% / "
            f"{i45['gpu_cpu_agreement'] * 100:.1f}% | head-group lines: "
            f"{n45['skeleton_head_group_lines']} / {i45['skeleton_head_group_lines']}",
@@ -112,10 +114,10 @@ def main():
     shifts = metrics["dex1_base_shift_px"]
     l_shift = shifts.get("12345:left:left_dex1_base_link", {})
     r_shift = shifts.get("12345:left:right_dex1_base_link", {})
-    d.text((gap, 14), "Real G1 3D Ghost Overlay Detail: Head Left-Eye Grippers (Normal / Injected / Diff) & Wrist Cameras 12346 / 12347",
+    d.text((gap, 14), "Real G1 Silhouette Overlay Detail: Head Left-Eye Grippers (Normal / Injected / Diff) & Wrist Cameras 12346 / 12347",
            font=font(32), fill=FG)
     d.text((gap, 60),
-           f"Injected calibration moves the 3D Dex1 base shells: left d={l_shift.get('d', 0):.1f}px "
+           f"Injected calibration moves the Dex1 base silhouettes: left d={l_shift.get('d', 0):.1f}px "
            f"(du={l_shift.get('du', 0):+.1f}, dv={l_shift.get('dv', 0):+.1f}) | right d={r_shift.get('d', 0):.1f}px "
            f"(du={r_shift.get('du', 0):+.1f}, dv={r_shift.get('dv', 0):+.1f}) | finger q from legacy motor rad: "
            f"q = clamp(-0.02 + 0.0080909 * q_motor, -0.02, 0.0245)", font=font(21), fill=SUB)
@@ -124,7 +126,7 @@ def main():
         canvas.paste(panel, (x, 110))
         tag(d, (x + 10, 120), label, color, size=22)
     y = 110 + zh + 20
-    d.text((gap, y), "Wrist streams: true 3D Dex1 finger meshes + exact plumb_bob projection over the two black fingers at the bottom of each wrist image",
+    d.text((gap, y), "Wrist streams: unified Dex1 gripper silhouette (true 3D finger meshes + exact plumb_bob projection) over the two black fingers at the bottom",
            font=font(22), fill=FG)
     y += 40
     wrist = [("normal", 12346, "LEFT WRIST 12346 NORMAL", GREEN), ("injected", 12346, "LEFT WRIST 12346 INJECTED", RED),

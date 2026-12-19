@@ -6,52 +6,51 @@ using UnityEngine.Rendering;
 namespace XRoboToolkit.UrdfOverlay
 {
     /// <summary>
-    /// Off-screen renderer of the translucent 3D URDF "ghost" overlay for one video stream.
+    /// Off-screen renderer of the URDF overlay for one video stream (layers 1 + 2 of the overlay; layer 3, the
+    /// centerline / joint markers, is the UrdfJointMarkerGraphic UI layer).
     ///
-    /// Per rendered video frame (only when the SEI frame metadata / calibration / toggle changes) it
-    /// records one CommandBuffer into a RenderTexture covering the whole video texture: for every view
-    /// of the camera bound to the port (SBS eyes share the texture through uv_rect) it uploads the
-    /// view's OpenCV lens model as globals, then draws every visible arm / gripper link twice:
-    /// pass 0 depth-only Z-prepass, pass 1 translucent Fresnel shell with ZTest Equal. Vertex
-    /// projection (OpenCV distortion, guards, image_rotation, uv_rect) happens in the vertex shader;
-    /// the CPU only composes camera_from_mesh matrices from the C# FK (double precision).
-    /// No per-frame managed allocations; nothing is rendered or kept alive while the overlay is off.
+    /// Per rendered video frame (only when the SEI frame metadata / calibration / toggle changes) it records one
+    /// CommandBuffer:
+    ///  1. Arm mask (<see cref="MaskTarget"/>, video-sized, depth 24, MSAA): for every view of the camera bound to the
+    ///     port (SBS eyes share the texture through uv_rect, fragments outside the view rect are discarded) it uploads
+    ///     the view's OpenCV lens model as globals and draws every visible arm / gripper link once with the flat
+    ///     URDF_MASK pass (ZWrite On, ZTest LEqual): left arm + left gripper -> R, right arm + right gripper -> G,
+    ///     nearest depth -> B. All links of one side merge into one seamless region (no per-link seams / screw holes).
+    ///  2. Silhouette composite (<see cref="Target"/>, shown by the non-raycast RawImage): screen-space disc dilation
+    ///     of the mask -> one crisp outline outside each whole side + soft dark contour shadow + very light flat tint,
+    ///     neighborhood taps clamped to each view rect (no SBS mid-line seam).
+    /// Vertex projection (OpenCV distortion, guards, image_rotation, uv_rect) happens in the vertex shader; the CPU only
+    /// composes camera_from_mesh matrices from the C# FK (double precision). The active RenderTexture is restored after
+    /// the command buffer. No per-frame managed allocations; nothing is rendered or kept alive while the overlay is off.
     /// </summary>
     public sealed class UrdfMeshOverlayRenderer : IDisposable
     {
         public const string ShaderResource = "UrdfOverlay/UrdfGhostMesh";
-        public const int PrepassIndex = 0;
-        public const int ShellPassIndex = 1;
+        public const string CompositeShaderResource = "UrdfOverlay/UrdfSilhouetteComposite";
+        public const int MaskPassIndex = 0;
+        public const int CompositePassIndex = 0;
         public const double FarPlaneMeters = 6.0;
+        /// <summary>Camera depth range encoded in the mask B channel (URDF_MASK_DEPTH_RANGE in UrdfGhostMesh.shader).</summary>
+        public const double MaskDepthRangeMeters = 2.5;
 
-        /// <summary>
-        /// High-contrast shell fill per slot (0 left arm, 1 left gripper, 2 right arm, 3 right gripper):
-        /// left side fluorescent orange #FF4500, right side vivid magenta #FF00A8. Fill alpha stays inside
-        /// 0.34-0.42 so the colour reads as a saturated translucent solid (never grey / white wash-out).
-        /// </summary>
-        public static readonly Color[] ShellColors =
+        /// <summary>Mask value per color slot (0 left arm, 1 left gripper -> R; 2 right arm, 3 right gripper -> G).</summary>
+        public static readonly Vector4[] MaskChannels =
         {
-            new Color(1.000f, 0.271f, 0.000f, 0.36f), // left_arm      #FF4500
-            new Color(1.000f, 0.271f, 0.000f, 0.40f), // left_gripper  #FF4500 (slightly denser over black Dex1 fingers)
-            new Color(1.000f, 0.000f, 0.659f, 0.36f), // right_arm     #FF00A8
-            new Color(1.000f, 0.000f, 0.659f, 0.40f), // right_gripper #FF00A8
+            new Vector4(1f, 0f, 0f, 0f),
+            new Vector4(1f, 0f, 0f, 0f),
+            new Vector4(0f, 1f, 0f, 0f),
+            new Vector4(0f, 1f, 0f, 0f),
         };
 
-        /// <summary>Sharp near-opaque Fresnel outline per slot: #FF7A00 / #FF9E2C (left), #FF4FD0 / #FF80DF (right).</summary>
-        public static readonly Color[] RimColors =
-        {
-            new Color(1.000f, 0.478f, 0.000f, 0.95f), // #FF7A00
-            new Color(1.000f, 0.620f, 0.173f, 0.95f), // #FF9E2C
-            new Color(1.000f, 0.310f, 0.816f, 0.95f), // #FF4FD0
-            new Color(1.000f, 0.502f, 0.875f, 0.95f), // #FF80DF
-        };
-
-        /// <summary>Fresnel edge shape: silhouette band start / end (in 1 - |n.v|), Fresnel power, Fresnel gain.</summary>
-        public static readonly Vector4 RimShape = new Vector4(0.58f, 0.74f, 3.0f, 0.55f);
-
-        private static readonly int GhostColorId = Shader.PropertyToID("_GhostColor");
-        private static readonly int RimColorId = Shader.PropertyToID("_RimColor");
-        private static readonly int RimShapeId = Shader.PropertyToID("_RimShape");
+        private static readonly int MaskChannelId = Shader.PropertyToID("_MaskChannel");
+        private static readonly int ViewRect0Id = Shader.PropertyToID("_UrdfViewRect0");
+        private static readonly int ViewRect1Id = Shader.PropertyToID("_UrdfViewRect1");
+        private static readonly int SilhouetteId = Shader.PropertyToID("_UrdfSilhouette");
+        private static readonly int LineColorLId = Shader.PropertyToID("_UrdfLineColorL");
+        private static readonly int LineColorRId = Shader.PropertyToID("_UrdfLineColorR");
+        private static readonly int FillColorLId = Shader.PropertyToID("_UrdfFillColorL");
+        private static readonly int FillColorRId = Shader.PropertyToID("_UrdfFillColorR");
+        private static readonly int ShadowColorId = Shader.PropertyToID("_UrdfShadowColor");
         private static readonly int IntrinsicsId = Shader.PropertyToID("_UrdfIntrinsics");
         private static readonly int ImageId = Shader.PropertyToID("_UrdfImage");
         private static readonly int RadialAId = Shader.PropertyToID("_UrdfRadialA");
@@ -67,6 +66,7 @@ namespace XRoboToolkit.UrdfOverlay
 
         private readonly UrdfMeshLibrary _library;
         private readonly Material _material;
+        private readonly Material _compositeMaterial;
         private readonly CommandBuffer _cmd;
         private readonly MaterialPropertyBlock[] _blocks;
         private readonly Matrix4x4[] _matrices;
@@ -76,12 +76,18 @@ namespace XRoboToolkit.UrdfOverlay
 
         /// <summary>Upper bound of the RT's larger side (the video texture size is used when smaller).</summary>
         public int MaxTextureDimension = 2560;
-        /// <summary>MSAA samples of the overlay RT (tile-based Adreno resolves on-chip).</summary>
+        /// <summary>MSAA samples of the mask RT (anti-aliased silhouettes; tile-based Adreno resolves on-chip).</summary>
         public int MsaaSamples = 4;
 
+        /// <summary>Final overlay texture (straight alpha, mipmapped for clean minification in the headset).</summary>
         public RenderTexture Target { get; private set; }
+        /// <summary>Layer-1 arm mask (R left, G right, B depth, A coverage).</summary>
+        public RenderTexture MaskTarget { get; private set; }
         public UrdfMeshLibrary Library => _library;
         public Material Material => _material;
+        public Material CompositeMaterial => _compositeMaterial;
+        /// <summary>Outline / shadow widths in RT pixels of the last render.</summary>
+        public Vector2 LastOutlinePx { get; private set; }
         public int LastViewsRendered { get; private set; }
         public int LastMeshesDrawn { get; private set; }
         public int LastMeshesCulled { get; private set; }
@@ -91,22 +97,25 @@ namespace XRoboToolkit.UrdfOverlay
         /// <summary>+1 or -1: clip-space Y flip so the RT samples upright on UV-starts-at-top APIs (Metal/Vulkan/D3D).</summary>
         public static float RenderTargetFlipY => SystemInfo.graphicsUVStartsAtTop ? -1f : 1f;
 
-        public UrdfMeshOverlayRenderer(UrdfMeshLibrary library, Shader shader)
+        public UrdfMeshOverlayRenderer(UrdfMeshLibrary library, Shader maskShader, Shader compositeShader)
         {
             _library = library ?? throw new ArgumentNullException(nameof(library));
-            if (shader == null)
+            if (maskShader == null)
             {
-                throw new ArgumentNullException(nameof(shader));
+                throw new ArgumentNullException(nameof(maskShader));
             }
-            _material = new Material(shader) { name = "UrdfGhostMesh (runtime)", hideFlags = HideFlags.HideAndDontSave };
-            _cmd = new CommandBuffer { name = "URDF 3D overlay" };
-            _blocks = new MaterialPropertyBlock[ShellColors.Length];
+            if (compositeShader == null)
+            {
+                throw new ArgumentNullException(nameof(compositeShader));
+            }
+            _material = new Material(maskShader) { name = "UrdfGhostMesh mask (runtime)", hideFlags = HideFlags.HideAndDontSave };
+            _compositeMaterial = new Material(compositeShader) { name = "UrdfSilhouetteComposite (runtime)", hideFlags = HideFlags.HideAndDontSave };
+            _cmd = new CommandBuffer { name = "URDF overlay mask + silhouette" };
+            _blocks = new MaterialPropertyBlock[MaskChannels.Length];
             for (int i = 0; i < _blocks.Length; i++)
             {
                 _blocks[i] = new MaterialPropertyBlock();
-                _blocks[i].SetColor(GhostColorId, ShellColors[i]);
-                _blocks[i].SetColor(RimColorId, RimColors[i]);
-                _blocks[i].SetVector(RimShapeId, RimShape);
+                _blocks[i].SetVector(MaskChannelId, MaskChannels[i]);
             }
             int n = library.Items.Count;
             _matrices = new Matrix4x4[n];
@@ -138,7 +147,13 @@ namespace XRoboToolkit.UrdfOverlay
                 error = shader == null ? $"shader '{ShaderResource}' missing" : "UrdfGhostMesh shader not supported on this GPU";
                 return false;
             }
-            renderer = new UrdfMeshOverlayRenderer(library, shader);
+            Shader composite = Resources.Load<Shader>(CompositeShaderResource);
+            if (composite == null || !composite.isSupported)
+            {
+                error = composite == null ? $"shader '{CompositeShaderResource}' missing" : "UrdfSilhouetteComposite shader not supported on this GPU";
+                return false;
+            }
+            renderer = new UrdfMeshOverlayRenderer(library, shader, composite);
             error = null;
             return true;
         }
@@ -164,14 +179,14 @@ namespace XRoboToolkit.UrdfOverlay
         private void EnsureTarget(int width, int height)
         {
             int msaa = Mathf.Clamp(Mathf.ClosestPowerOfTwo(Math.Max(1, MsaaSamples)), 1, 8);
-            if (Target != null && Target.width == width && Target.height == height && Target.antiAliasing == msaa)
+            if (Target != null && MaskTarget != null && Target.width == width && Target.height == height && MaskTarget.antiAliasing == msaa)
             {
                 return;
             }
             ReleaseTarget();
-            Target = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32)
+            MaskTarget = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32)
             {
-                name = "UrdfMeshOverlayRT",
+                name = "UrdfArmMaskRT",
                 antiAliasing = msaa,
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp,
@@ -179,26 +194,43 @@ namespace XRoboToolkit.UrdfOverlay
                 autoGenerateMips = false,
                 hideFlags = HideFlags.HideAndDontSave,
             };
+            MaskTarget.Create();
+            Target = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32)
+            {
+                name = "UrdfSilhouetteOverlayRT",
+                antiAliasing = 1,
+                filterMode = FilterMode.Trilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                useMipMap = true,
+                autoGenerateMips = true,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
             Target.Create();
         }
 
-        /// <summary>Frees the RT (overlay hidden / toggled off -> zero GPU memory and zero rendering).</summary>
+        /// <summary>Frees both RTs (overlay hidden / toggled off -> zero GPU memory and zero rendering).</summary>
         public void ReleaseTarget()
         {
-            if (Target == null)
+            Target = DestroyRt(Target);
+            MaskTarget = DestroyRt(MaskTarget);
+        }
+
+        private static RenderTexture DestroyRt(RenderTexture rt)
+        {
+            if (rt == null)
             {
-                return;
+                return null;
             }
-            Target.Release();
+            rt.Release();
             if (Application.isPlaying)
             {
-                UnityEngine.Object.Destroy(Target);
+                UnityEngine.Object.Destroy(rt);
             }
             else
             {
-                UnityEngine.Object.DestroyImmediate(Target);
+                UnityEngine.Object.DestroyImmediate(rt);
             }
-            Target = null;
+            return null;
         }
 
         /// <summary>
@@ -230,7 +262,7 @@ namespace XRoboToolkit.UrdfOverlay
 
             List<UrdfMeshRenderItem> items = _library.Items;
             _cmd.Clear();
-            _cmd.SetRenderTarget(Target);
+            _cmd.SetRenderTarget(MaskTarget);
             _cmd.ClearRenderTarget(true, true, new Color(0f, 0f, 0f, 0f));
             for (int vi = 0; vi < camera.Views.Count; vi++)
             {
@@ -261,15 +293,12 @@ namespace XRoboToolkit.UrdfOverlay
                     _drawItems[count] = k;
                     count++;
                 }
-                // Pass 0 for every mesh first so pass 1 only ever shades the globally nearest surface.
-                for (int c = 0; c < count; c++)
-                {
-                    _cmd.DrawMesh(items[_drawItems[c]].Mesh, _matrices[c], _material, 0, PrepassIndex);
-                }
+                // One flat depth-tested pass per mesh: the nearest surface of every pixel decides the side.
                 for (int c = 0; c < count; c++)
                 {
                     UrdfMeshRenderItem item = items[_drawItems[c]];
-                    _cmd.DrawMesh(item.Mesh, _matrices[c], _material, 0, ShellPassIndex, _blocks[item.ColorSlot % _blocks.Length]);
+                    int slot = item.ColorSlot >= 0 ? item.ColorSlot % _blocks.Length : 0;
+                    _cmd.DrawMesh(item.Mesh, _matrices[c], _material, 0, MaskPassIndex, _blocks[slot]);
                     LastTrianglesDrawn += item.Data.TriangleCount;
                 }
                 LastMeshesDrawn += count;
@@ -279,9 +308,42 @@ namespace XRoboToolkit.UrdfOverlay
             {
                 return false;
             }
+            SetCompositeGlobals(_cmd, camera, width, height);
+            LastOutlinePx = OutlinePixels(width, height);
+            _cmd.Blit(MaskTarget, Target, _compositeMaterial, CompositePassIndex);
+            RenderTexture previous = RenderTexture.active;
             Graphics.ExecuteCommandBuffer(_cmd);
+            RenderTexture.active = previous;
             RenderCount++;
             return true;
+        }
+
+        /// <summary>Outline / contour-shadow widths in pixels of a <paramref name="width"/> x <paramref name="height"/> overlay RT.</summary>
+        public static Vector2 OutlinePixels(int width, int height)
+        {
+            float unit = UrdfOverlayStyle.UnitScale(width, height);
+            return new Vector2(Mathf.Max(1.5f, UrdfOverlayStyle.OutlineWidthUnits * unit), Mathf.Max(1f, UrdfOverlayStyle.ShadowWidthUnits * unit));
+        }
+
+        private static void SetCompositeGlobals(CommandBuffer cmd, CameraDef camera, int width, int height)
+        {
+            Vector2 px = OutlinePixels(width, height);
+            int views = Math.Min(2, camera.Views.Count);
+            cmd.SetGlobalVector(ViewRect0Id, ViewRect(camera.Views[0]));
+            cmd.SetGlobalVector(ViewRect1Id, views > 1 ? ViewRect(camera.Views[1]) : ViewRect(camera.Views[0]));
+            float eps = (float)(UrdfOverlayStyle.DepthOwnershipEpsilonMeters / MaskDepthRangeMeters);
+            cmd.SetGlobalVector(SilhouetteId, new Vector4(px.x, px.y, eps, views));
+            cmd.SetGlobalVector(LineColorLId, UrdfOverlayStyle.LineColors[0]);
+            cmd.SetGlobalVector(LineColorRId, UrdfOverlayStyle.LineColors[1]);
+            cmd.SetGlobalVector(FillColorLId, UrdfOverlayStyle.FillColors[0]);
+            cmd.SetGlobalVector(FillColorRId, UrdfOverlayStyle.FillColors[1]);
+            cmd.SetGlobalVector(ShadowColorId, UrdfOverlayStyle.ShadowColor);
+        }
+
+        private static Vector4 ViewRect(CameraViewDef view)
+        {
+            double[] r = view.UvRect;
+            return new Vector4((float)r[0], (float)r[1], (float)(r[0] + r[2]), (float)(r[1] + r[3]));
         }
 
         private void CacheLinkIndices(UrdfForwardKinematics fk)
@@ -336,16 +398,23 @@ namespace XRoboToolkit.UrdfOverlay
         {
             ReleaseTarget();
             _cmd.Release();
-            if (_material != null)
+            DestroyMaterial(_material);
+            DestroyMaterial(_compositeMaterial);
+        }
+
+        private static void DestroyMaterial(Material material)
+        {
+            if (material == null)
             {
-                if (Application.isPlaying)
-                {
-                    UnityEngine.Object.Destroy(_material);
-                }
-                else
-                {
-                    UnityEngine.Object.DestroyImmediate(_material);
-                }
+                return;
+            }
+            if (Application.isPlaying)
+            {
+                UnityEngine.Object.Destroy(material);
+            }
+            else
+            {
+                UnityEngine.Object.DestroyImmediate(material);
             }
         }
     }

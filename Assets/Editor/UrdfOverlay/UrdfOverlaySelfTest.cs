@@ -665,9 +665,11 @@ public static class UrdfOverlaySelfTest
             t.Check(graphic.LineCount == 0 && badge.text == "run-3aeb9ca7 · PASS", "skeleton off hides overlay but keeps badge");
             t.Check(!meshImage.enabled && meshImage.texture == null && (controller.MeshRenderer == null || controller.MeshRenderer.Target == null),
                 "URDF OFF: 3D overlay hidden and its RenderTexture released (zero rendering cost)");
-            t.Check(markers.MarkerCount == 0 && controller.LastMarkerCount == 0, "URDF OFF: joint markers hidden together with the shell");
+            t.Check(markers.MarkerCount == 0 && markers.SegmentCount == 0 && controller.LastMarkerCount == 0,
+                "URDF OFF: joint markers and centerlines hidden together with the silhouette");
             controller.Refresh(meta, cache, 12345, true);
-            t.Check(markers.MarkerCount == controller.LastMarkerCount && (!controller.LastDrewMesh || markers.MarkerCount > 0), "URDF ON again: joint markers back");
+            t.Check(markers.MarkerCount == controller.LastMarkerCount && markers.SegmentCount == controller.MarkerSet.Segments.Count &&
+                    (!controller.LastDrewMesh || markers.MarkerCount > 0), "URDF ON again: joint markers + centerlines back");
             FrameJointMeta cleared = new FrameJointMeta(true, 1, 0x01, 12345, 0u, 11, 0, 0, pose, 11);
             controller.Refresh(cleared, cache, 12345, true);
             t.Check(graphic.LineCount == 0 && badge.text == CalibrationOverlayController.BadgeNotAvailable, "calib_available=0 & hash=0 clears overlay -> 'Calib: N/A'");
