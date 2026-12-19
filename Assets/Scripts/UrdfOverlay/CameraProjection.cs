@@ -17,8 +17,16 @@ namespace XRoboToolkit.UrdfOverlay
     /// </summary>
     public sealed class CameraProjectionModel
     {
-        public const double NearPlaneMeters = 0.02;
+        /// <summary>
+        /// Near plane for every overlay path (skeleton + 3D mesh). 4 cm keeps camera-mount links such as
+        /// d435_link (z = 0.0278 m in front of calibrated_head_optical) from being dragged into the image.
+        /// </summary>
+        public const double NearPlaneMeters = 0.04;
         public const double FisheyeMaxTheta = 1.55;
+        /// <summary>Overlay frustum guard: undistorted |x/z|, |y/z| limited to 1.25x the image half-extent.</summary>
+        public const double FrustumGuardScale = 1.25;
+        /// <summary>Minimum Brown-Conrady radial factor accepted by the overlay guard (fold-back protection).</summary>
+        public const double MinRadialFactor = 0.2;
         private const double PinholeScanMaxRadius = 8.0;
         private const double PinholeScanStep = 0.0005;
         private const double FisheyeScanStep = 0.0005;
@@ -46,6 +54,37 @@ namespace XRoboToolkit.UrdfOverlay
         /// <summary>Largest incidence angle (fisheye) inside the monotonic distortion domain (&lt;= 1.55 rad).</summary>
         public double MaxValidTheta { get; private set; }
         public bool HasDistortion { get; private set; }
+
+        /// <summary>Overlay frustum guard on undistorted normalized x (|x/z| limit).</summary>
+        public double GuardX { get; private set; }
+        /// <summary>Overlay frustum guard on undistorted normalized y (|y/z| limit).</summary>
+        public double GuardY { get; private set; }
+
+        // Coefficient accessors (GPU parameter upload for the 3D mesh vertex shader).
+        public double K1 => _k1;
+        public double K2 => _k2;
+        public double K3 => _k3;
+        public double K4 => _k4;
+        public double K5 => _k5;
+        public double K6 => _k6;
+        public double P1 => _p1;
+        public double P2 => _p2;
+        public double S1 => _s1;
+        public double S2 => _s2;
+        public double S3 => _s3;
+        public double S4 => _s4;
+        public double E1 => _e1;
+        public double E2 => _e2;
+        public double E3 => _e3;
+        public double E4 => _e4;
+        public bool HasTilt => _hasTilt;
+
+        /// <summary>Row-major 3x3 tilt projection matrix (identity when no tilt coefficients).</summary>
+        public double[] TiltMatrix => _tiltMatrix ?? (_tiltMatrix = _hasTilt
+            ? new[] { _t00, _t01, _t02, _t10, _t11, _t12, _t20, _t21, _t22 }
+            : new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+
+        private double[] _tiltMatrix;
 
         public static bool TryCreate(CameraViewDef view, out CameraProjectionModel model, out string error)
         {
@@ -147,6 +186,15 @@ namespace XRoboToolkit.UrdfOverlay
                     return false;
             }
 
+            m.GuardX = FrustumGuardScale * Math.Max(m.Cx, m.Width - m.Cx) / m.Fx;
+            m.GuardY = FrustumGuardScale * Math.Max(m.Cy, m.Height - m.Cy) / m.Fy;
+            if (m.Kind == DistortionKind.Equidistant)
+            {
+                // Fisheye images can legitimately cover > 90 deg; the guard follows the angular domain instead.
+                double t = Math.Tan(Math.Min(m.MaxValidTheta, FisheyeMaxTheta));
+                m.GuardX = Math.Max(m.GuardX, t);
+                m.GuardY = Math.Max(m.GuardY, t);
+            }
             model = m;
             return true;
         }
@@ -181,6 +229,114 @@ namespace XRoboToolkit.UrdfOverlay
             double den = 1 + _k4 * r2 + _k5 * r4 + _k6 * r6;
             valid = den > 1e-9 && num > 1e-9;
             return valid ? num / den : 0;
+        }
+
+        /// <summary>
+        /// d(r_d)/dr for the rational radial model r_d = r * N(r^2) / D(r^2)
+        /// (reduces to 1 + 3 k1 r^2 + 5 k2 r^4 + 7 k3 r^6 for plumb_bob).
+        /// </summary>
+        public double RadialDerivative(double r2)
+        {
+            double r4 = r2 * r2, r6 = r4 * r2;
+            double n = 1 + _k1 * r2 + _k2 * r4 + _k3 * r6;
+            double d = 1 + _k4 * r2 + _k5 * r4 + _k6 * r6;
+            double ns = _k1 + 2 * _k2 * r2 + 3 * _k3 * r4;
+            double ds = _k4 + 2 * _k5 * r2 + 3 * _k6 * r4;
+            if (Math.Abs(d) < 1e-12)
+            {
+                return double.NaN;
+            }
+            return ((n + 2 * r2 * ns) * d - 2 * r2 * n * ds) / (d * d);
+        }
+
+        /// <summary>
+        /// Overlay-grade validity of an undistorted normalized point: inside the 1.25x frustum guard,
+        /// inside the monotonic distortion domain, radial factor &gt; 0.2 and d(r_d)/dr &gt; 0
+        /// (Brown-Conrady fold-back protection for near-camera / extreme off-axis geometry).
+        /// </summary>
+        public bool IsInsideOverlayDomain(double x, double y)
+        {
+            if (double.IsNaN(x) || double.IsNaN(y) || Math.Abs(x) > GuardX || Math.Abs(y) > GuardY)
+            {
+                return false;
+            }
+            if (Kind == DistortionKind.Equidistant)
+            {
+                return Math.Atan(Math.Sqrt(x * x + y * y)) <= MaxValidTheta;
+            }
+            double r2 = x * x + y * y;
+            if (r2 > MaxValidRadius * MaxValidRadius)
+            {
+                return false;
+            }
+            double radial = RadialFactor(r2, out bool valid);
+            return valid && radial > MinRadialFactor && RadialDerivative(r2) > 0;
+        }
+
+        /// <summary>
+        /// Overlay projection: near plane + frustum guard + distortion fold-back guard, then the exact
+        /// OpenCV projection. Used by every overlay primitive (skeleton fallback and CPU references of the
+        /// 3D mesh shader); <see cref="TryProjectCameraPoint"/> stays the unguarded OpenCV reference.
+        /// </summary>
+        public bool TryProjectOverlayPoint(Vec3d pc, out double u, out double v)
+        {
+            u = v = 0;
+            if (!(pc.Z >= NearPlaneMeters - 1e-9))
+            {
+                return false;
+            }
+            if (!IsInsideOverlayDomain(pc.X / pc.Z, pc.Y / pc.Z))
+            {
+                return false;
+            }
+            return TryProjectCameraPoint(pc, out u, out v);
+        }
+
+        /// <summary>
+        /// Clips a camera-frame segment to the overlay frustum (near plane and the four 1.25x guard planes
+        /// through the optical center). Returns false when nothing remains.
+        /// </summary>
+        public bool ClipSegmentToOverlayFrustum(ref Vec3d a, ref Vec3d b)
+        {
+            double t0 = 0, t1 = 1;
+            Vec3d d = b - a;
+            // Each plane: f(p) = nx*x + ny*y + nz*z + w >= 0 inside.
+            if (!ClipPlane(0, 0, 1, -NearPlaneMeters, a, d, ref t0, ref t1) ||
+                !ClipPlane(-1, 0, GuardX, 0, a, d, ref t0, ref t1) ||
+                !ClipPlane(1, 0, GuardX, 0, a, d, ref t0, ref t1) ||
+                !ClipPlane(0, -1, GuardY, 0, a, d, ref t0, ref t1) ||
+                !ClipPlane(0, 1, GuardY, 0, a, d, ref t0, ref t1))
+            {
+                return false;
+            }
+            Vec3d na = a + d * t0;
+            Vec3d nb = a + d * t1;
+            a = na;
+            b = nb;
+            return true;
+        }
+
+        private static bool ClipPlane(double nx, double ny, double nz, double w, Vec3d a, Vec3d d, ref double t0, ref double t1)
+        {
+            double fa = nx * a.X + ny * a.Y + nz * a.Z + w;
+            double fd = nx * d.X + ny * d.Y + nz * d.Z;
+            if (Math.Abs(fd) < 1e-15)
+            {
+                return fa >= 0;
+            }
+            double t = -fa / fd;
+            if (fd > 0)
+            {
+                if (t > t0)
+                {
+                    t0 = t;
+                }
+            }
+            else if (t < t1)
+            {
+                t1 = t;
+            }
+            return t0 <= t1;
         }
 
         /// <summary>

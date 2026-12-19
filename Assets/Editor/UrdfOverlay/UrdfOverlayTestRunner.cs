@@ -16,6 +16,7 @@ public static class UrdfOverlayTestRunner
         RemoteRecordStatusSelfTest.Run();
         MultiCameraFloatingSelfTest.Run();
         UrdfOverlaySelfTest.Run();
+        UrdfOverlayMeshSelfTest.Run();
         UrdfOverlayOfflineValidator.Run();
         Debug.Log("ALL_SELF_TESTS=PASS");
     }

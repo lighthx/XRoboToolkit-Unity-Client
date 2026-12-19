@@ -436,10 +436,12 @@ public static class UrdfOverlaySelfTest
         t.Check(double.IsPositiveInfinity(ideal.MaxValidRadius) && !ideal.HasDistortion, "no distortion -> unbounded domain");
 
         // Near plane.
-        t.Check(!ideal.TryProjectCameraPoint(new Vec3d(0, 0, 0.019), out _, out _), "z < 0.02 m rejected");
-        t.Check(ideal.TryProjectCameraPoint(new Vec3d(0, 0, 0.02), out _, out _), "z == 0.02 m accepted");
+        t.Check(CameraProjectionModel.NearPlaneMeters == 0.04, "near plane 4 cm (mesh manifest guard)");
+        t.Check(!ideal.TryProjectCameraPoint(new Vec3d(0, 0, 0.039), out _, out _), "z < 0.04 m rejected");
+        t.Check(!ideal.TryProjectCameraPoint(new Vec3d(0, 0, 0.0278), out _, out _), "z = 0.0278 m (d435_link in front of head optical) rejected");
+        t.Check(ideal.TryProjectCameraPoint(new Vec3d(0, 0, 0.04), out _, out _), "z == 0.04 m accepted");
         Vec3d a = new Vec3d(0.0, 0.0, -1.0), bpt = new Vec3d(0.0, 0.0, 1.0);
-        t.Check(CameraProjectionModel.ClipSegmentToNearPlane(ref a, ref bpt) && Math.Abs(a.Z - 0.02) < 1e-12, "segment clipped at z = 0.02");
+        t.Check(CameraProjectionModel.ClipSegmentToNearPlane(ref a, ref bpt) && Math.Abs(a.Z - 0.04) < 1e-12, "segment clipped at z = 0.04");
         Vec3d c0 = new Vec3d(0, 0, -1), c1 = new Vec3d(1, 0, -0.5);
         t.Check(!CameraProjectionModel.ClipSegmentToNearPlane(ref c0, ref c1), "segment fully behind camera discarded");
 
@@ -636,10 +638,19 @@ public static class UrdfOverlaySelfTest
             t.Check(controller.LastBadge == CalibrationOverlayController.BadgeWaitingBundle && graphic.LineCount == 0, "frame hash without bundle -> waiting, nothing drawn");
             cache.Install(0x12345678u, json);
             controller.Refresh(meta, cache, 12345, true);
-            t.Check(controller.LastResult == OverlayBuildResult.Ok && graphic.LineCount > 0, "overlay drawn once bundle for frame hash is cached");
+            RawImage meshImage = overlayT.Find("UrdfMeshOverlay")?.GetComponent<RawImage>();
+            t.Check(meshImage != null && controller.MeshImage == meshImage && !meshImage.raycastTarget,
+                "3D mesh RawImage is a non-raycast child of the overlay (same rect as VideoImage)");
+            t.Check(meshImage.GetComponent<FloatingWindowPointerDragger>() == null, "3D overlay has no drag handler");
+            t.Check(controller.LastResult == OverlayBuildResult.Ok &&
+                    (controller.LastDrewMesh ? meshImage.enabled && meshImage.texture != null && graphic.LineCount == 0 : graphic.LineCount > 0),
+                $"overlay drawn once bundle for frame hash is cached ({(controller.LastDrewMesh ? "3D mesh" : "skeleton fallback")})");
+            t.Check(controller.LastDrewMesh == UrdfMeshOverlayTestKit.HasGpu, "3D mesh path used whenever a GPU is present (skeleton only as fallback)");
             t.Check(badge.text == "run-3aeb9ca7 · PASS", $"badge shows version and verdict (got '{badge.text}')");
             controller.Refresh(meta, cache, 12345, false);
             t.Check(graphic.LineCount == 0 && badge.text == "run-3aeb9ca7 · PASS", "skeleton off hides overlay but keeps badge");
+            t.Check(!meshImage.enabled && meshImage.texture == null && (controller.MeshRenderer == null || controller.MeshRenderer.Target == null),
+                "URDF OFF: 3D overlay hidden and its RenderTexture released (zero rendering cost)");
             FrameJointMeta cleared = new FrameJointMeta(true, 1, 0x01, 12345, 0u, 11, 0, 0, pose, 11);
             controller.Refresh(cleared, cache, 12345, true);
             t.Check(graphic.LineCount == 0 && badge.text == CalibrationOverlayController.BadgeNotAvailable, "calib_available=0 & hash=0 clears overlay -> 'Calib: N/A'");

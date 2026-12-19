@@ -5,9 +5,11 @@ using XRoboToolkit.UrdfOverlay;
 
 /// <summary>
 /// Per-window glue: binds the displayed frame's SEI Type A metadata to the CALIB_BUNDLE whose
-/// calib_hash32 it references (SEI Type B, cached by hash), runs FK + projection and pushes the
-/// result to the CalibrationOverlayGraphic. Also drives the external URDF toggle button and the
-/// calibration version / verify badge (both outside the video rect).
+/// calib_hash32 it references (SEI Type B, cached by hash), runs FK and draws the overlay:
+/// primarily the translucent 3D URDF mesh shell (UrdfMeshOverlayRenderer -> RenderTexture shown by
+/// the non-raycast MeshImage that mirrors the VideoImage rect), with the 2D skeleton graphic as the
+/// fallback when the mesh pack / shader is unavailable. Also drives the external URDF toggle button
+/// and the calibration version / verify badge (both outside the video rect).
 /// </summary>
 public sealed class CalibrationOverlayController : MonoBehaviour
 {
@@ -20,6 +22,10 @@ public sealed class CalibrationOverlayController : MonoBehaviour
     public Text BadgeLabel;
     public Text ToggleLabel;
     public Image ToggleImage;
+    /// <summary>Non-raycast RawImage (child of the overlay graphic, same rect as VideoImage) showing the 3D overlay RT.</summary>
+    public RawImage MeshImage;
+    /// <summary>Draw the 3D mesh overlay when available (skeleton lines are the fallback).</summary>
+    public bool PreferMeshOverlay = true;
 
     private static bool? _skeletonEnabled;
     public static event Action<bool> SkeletonEnabledChanged;
@@ -35,6 +41,12 @@ public sealed class CalibrationOverlayController : MonoBehaviour
     public OverlayBuildResult LastResult { get; private set; } = OverlayBuildResult.NoSei;
     public string LastBadge { get; private set; } = BadgeNotAvailable;
     public OverlayFrame LastFrame => _frame;
+    public UrdfMeshOverlayRenderer MeshRenderer => _meshRenderer;
+    /// <summary>True when the last refresh drew the 3D mesh overlay (false: skeleton fallback or nothing).</summary>
+    public bool LastDrewMesh { get; private set; }
+
+    private UrdfMeshOverlayRenderer _meshRenderer;
+    private bool _meshInitFailed;
 
     public static bool SkeletonEnabled
     {
@@ -89,8 +101,15 @@ public sealed class CalibrationOverlayController : MonoBehaviour
         Initialize();
     }
 
+    private void OnDisable()
+    {
+        HideMesh();
+    }
+
     private void OnDestroy()
     {
+        _meshRenderer?.Dispose();
+        _meshRenderer = null;
         if (_subscribed)
         {
             SkeletonEnabledChanged -= HandleSkeletonEnabledChanged;
@@ -155,8 +174,12 @@ public sealed class CalibrationOverlayController : MonoBehaviour
     /// <summary>Evaluates overlay + badge for a frame (also used by Editor tests).</summary>
     public void Refresh(FrameJointMeta meta, CalibrationBundleCache cache, int port, bool drawOverlay)
     {
+        bool meshMode = drawOverlay && PreferMeshOverlay && MeshImage != null && EnsureMeshRenderer();
+        // Mesh mode only needs FK + view validation from the builder; skeleton primitives are the fallback.
+        _builder.EmitSkeleton = !meshMode;
         LastResult = Evaluate(meta, cache, port, _builder, _frame, out string badge);
         LastBadge = badge;
+        LastDrewMesh = false;
         if (BadgeLabel != null)
         {
             BadgeLabel.text = badge;
@@ -164,9 +187,28 @@ public sealed class CalibrationOverlayController : MonoBehaviour
                 ? SpatialUiStyle.StatusPlayingDotColor
                 : SpatialUiStyle.StatusWaitingTextColor;
         }
+
+        bool ok = drawOverlay && LastResult == OverlayBuildResult.Ok;
+        if (ok && meshMode)
+        {
+            if (_meshRenderer.Render(_builder, port))
+            {
+                MeshImage.texture = _meshRenderer.Target;
+                MeshImage.enabled = true;
+                LastDrewMesh = true;
+                Overlay?.ClearFrame();
+                return;
+            }
+            // No renderable view for the mesh path: rebuild the skeleton fallback for this frame.
+            _builder.EmitSkeleton = true;
+            LastResult = Evaluate(meta, cache, port, _builder, _frame, out _);
+            ok = LastResult == OverlayBuildResult.Ok;
+        }
+
+        HideMesh();
         if (Overlay != null)
         {
-            if (drawOverlay && LastResult == OverlayBuildResult.Ok)
+            if (ok)
             {
                 Overlay.SetFrame(_frame);
             }
@@ -175,6 +217,36 @@ public sealed class CalibrationOverlayController : MonoBehaviour
                 Overlay.ClearFrame();
             }
         }
+    }
+
+    private bool EnsureMeshRenderer()
+    {
+        if (_meshRenderer != null)
+        {
+            return true;
+        }
+        if (_meshInitFailed)
+        {
+            return false;
+        }
+        if (!UrdfMeshOverlayRenderer.TryCreate(out _meshRenderer, out string error))
+        {
+            _meshInitFailed = true;
+            Debug.LogWarning($"[UrdfOverlay] 3D mesh overlay disabled, using skeleton fallback: {error}");
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Hides the 3D overlay and frees its RT (toggle off / no video -> zero GPU cost).</summary>
+    private void HideMesh()
+    {
+        if (MeshImage != null && (MeshImage.enabled || MeshImage.texture != null))
+        {
+            MeshImage.enabled = false;
+            MeshImage.texture = null;
+        }
+        _meshRenderer?.ReleaseTarget();
     }
 
     /// <summary>

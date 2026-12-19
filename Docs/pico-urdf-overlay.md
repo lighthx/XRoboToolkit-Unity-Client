@@ -31,7 +31,32 @@ arrives inside the existing H.264 video streams. No extra port is used.
    - When a frame references a hash whose bundle has not arrived yet, the window shows `Calib: waiting IDR`
      and draws nothing.
    - `calib_available=0` together with `calib_hash32=0` shows `Calib: N/A`.
-4. External controls sit in `Canvas/CalibBar`, below the card and left of the grab handle:
+4. 3D mesh overlay (default since 1.2.0-urdf.2). `UrdfMeshOverlayRenderer` draws translucent URDF
+   meshes of the `left_arm`, `right_arm`, `left_gripper` and `right_gripper` groups. The `torso` and `head`
+   groups are never drawn.
+   - Assets: `Assets/Resources/UrdfOverlay/g1_dex1_mesh_manifest.json` (the full manifest) and
+     `g1_dex1_meshes.bytes` (XRM1 pack, 17 meshes, 68,752 triangles, raw URDF meters). Bake them with
+     `XRBT_URDF_MESH_SRC=<dir with mesh_manifest.json> ... -executeMethod UrdfMeshAssetBaker.BakeBatch`.
+     The OBJs are parsed by the baker, never by Unity's model importer, which would mirror X.
+   - The CPU only builds `camera_from_mesh` (double-precision FK, then the inverse optical frame, then the
+     visual origin and scale). `UrdfGhostMesh.shader` applies the exact OpenCV lens model in the vertex
+     shader: plumb_bob or rational with prism and tilt, or equidistant. It then applies
+     `image_rotation=180` and the SBS `uv_rect`, and writes into one RenderTexture the size of the video.
+     A RawImage child of the overlay graphic displays it, with `raycastTarget=false`.
+   - Per-vertex guards: z ≥ 4 cm; undistorted |x/z|, |y/z| ≤ 1.25 × the image half-extent; r inside the
+     monotonic domain; radial factor > 0.2; d(r_d)/dr > 0; fisheye θ within its domain. Any triangle with
+     an invalid vertex is dropped, and nothing is drawn outside its own view's rect.
+   - Pass 0 is a depth-only Z-prepass. Pass 1 is the shell (`ZWrite Off`, `ZTest Equal`, Fresnel rim and
+     silhouette band), so each pixel shades only its nearest surface.
+   - The RT is rendered only when the displayed frame's SEI metadata, the bundle or the toggle changes.
+     When the overlay is OFF the RT is released and nothing is rendered. The 2D skeleton remains as a
+     fallback when there is no GPU, no mesh pack or no shader. It also hides `torso`/`head`/leg edges and
+     clips segments to the same 4 cm and 1.25× frustum, which removes the old NORMAL left-eye diagonal
+     `torso_link → d435_link`.
+   - Dex1: live streams send `*_dex1_finger_joint_1` in meters. Legacy MCAPs send `*_dex1_motor_joint`
+     in radians, which leaves the finger joint at `sei_index=-1`. For those, FK uses
+     `clamp(-0.02 + 0.00809090909090909·q_motor, -0.02, 0.0245)` and the mimic `*_2` follows.
+5. External controls sit in `Canvas/CalibBar`, below the card and left of the grab handle:
    - `URDF ON/OFF` toggle, persisted in PlayerPrefs `UrdfOverlay.SkeletonEnabled`.
    - Badge such as `run-3aeb9ca7 · PASS`.
 
@@ -41,6 +66,14 @@ arrives inside the existing H.264 video streams. No extra port is used.
 # All Editor self-tests (existing regression suites + SEI/FK/projection/UI + offline E2E)
 Unity -batchmode -nographics -projectPath . -buildTarget Android \
   -executeMethod UrdfOverlayTestRunner.RunAll -quit -logFile -
+
+# Same, with a GPU (Metal): adds the UrdfGhostMesh shader checks (sub-pixel projection vs C#, Z-prepass, guards)
+Unity -batchmode -projectPath . -buildTarget Android -executeMethod UrdfOverlayTestRunner.RunAll -quit -logFile -
+
+# Real G1 3D overlay re-run + comparison sheets
+XRBT_URDF_INTEROP_DIR=<interop dir> XRBT_URDF_3D_OUT=<out dir> Unity -batchmode -projectPath . -buildTarget Android \
+  -executeMethod UrdfMeshOverlayComparison.Run -quit
+python3 scripts/pico/compose_overlay_3d_comparison.py <out dir> <interop dir>
 
 # Java decoder sources on the JVM (same golden vectors as C#)
 scripts/pico/run_java_sei_tests.sh

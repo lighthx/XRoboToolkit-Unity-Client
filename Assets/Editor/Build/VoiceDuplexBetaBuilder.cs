@@ -46,6 +46,7 @@ public static class VoiceDuplexBetaBuilder
         RemoteRecordStatusSelfTest.Run();
         MultiCameraFloatingSelfTest.Run();
         UrdfOverlaySelfTest.Run();
+        UrdfOverlayMeshSelfTest.Run();
         UrdfOverlayOfflineValidator.Run();
 
         string applicationIdentifier = GetEnvironmentOrDefault(

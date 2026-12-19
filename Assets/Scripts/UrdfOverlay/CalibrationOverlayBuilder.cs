@@ -64,6 +64,29 @@ namespace XRoboToolkit.UrdfOverlay
         /// <summary>Sub-samples per 3D segment when the view has lens distortion (lines curve).</summary>
         public int DistortedSegmentSamples = 16;
 
+        /// <summary>
+        /// When false only FK + view validation run (the 3D mesh renderer draws the overlay); skeleton
+        /// lines / joint markers / axis triads are emitted only as the fallback path.
+        /// </summary>
+        public bool EmitSkeleton = true;
+
+        /// <summary>
+        /// Skeleton groups never drawn by default: the robot's own torso / head / camera-mount links
+        /// (e.g. torso_link -> d435_link sits 2.8 cm in front of the head camera) and the legs.
+        /// Only arm and gripper/hand groups remain.
+        /// </summary>
+        public static readonly HashSet<string> DefaultHiddenSkeletonGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "torso", "head", "pelvis", "waist", "left_leg", "right_leg",
+        };
+
+        public HashSet<string> HiddenSkeletonGroups = new HashSet<string>(DefaultHiddenSkeletonGroups, StringComparer.OrdinalIgnoreCase);
+
+        public bool IsSkeletonEdgeVisible(SkeletonEdgeDef edge)
+        {
+            return edge != null && !HiddenSkeletonGroups.Contains(edge.Group ?? string.Empty);
+        }
+
         public static readonly Color AxisXColor = new Color(1f, 0.231f, 0.188f, 1f);
         public static readonly Color AxisYColor = new Color(0.204f, 0.78f, 0.349f, 1f);
         public static readonly Color AxisZColor = new Color(0.039f, 0.518f, 1f, 1f);
@@ -110,6 +133,10 @@ namespace XRoboToolkit.UrdfOverlay
             }
             foreach (SkeletonEdgeDef edge in bundle.SkeletonEdges)
             {
+                if (!IsSkeletonEdgeVisible(edge))
+                {
+                    continue;
+                }
                 _jointLinks.Add(edge.FromLink);
                 _jointLinks.Add(edge.ToLink);
             }
@@ -168,8 +195,10 @@ namespace XRoboToolkit.UrdfOverlay
                 {
                     continue;
                 }
-                RigidTransform cameraFromWorld = worldFromOptical.Inverse();
-                RenderView(view, model, cameraFromWorld, output);
+                if (EmitSkeleton)
+                {
+                    RenderView(view, model, worldFromOptical.Inverse(), output);
+                }
                 output.ViewsRendered++;
             }
             return Finish(output, output.ViewsRendered > 0 ? OverlayBuildResult.Ok : OverlayBuildResult.NoValidView);
@@ -185,7 +214,8 @@ namespace XRoboToolkit.UrdfOverlay
         {
             foreach (SkeletonEdgeDef edge in _bundle.SkeletonEdges)
             {
-                if (!_fk.TryGetLinkPose(edge.FromLink, out RigidTransform a) ||
+                if (!IsSkeletonEdgeVisible(edge) ||
+                    !_fk.TryGetLinkPose(edge.FromLink, out RigidTransform a) ||
                     !_fk.TryGetLinkPose(edge.ToLink, out RigidTransform b))
                 {
                     continue;
@@ -207,7 +237,7 @@ namespace XRoboToolkit.UrdfOverlay
                     continue;
                 }
                 Vec3d pc = cameraFromWorld.TransformPoint(pose.Translation);
-                if (model.TryProjectCameraPoint(pc, out double u, out double v) &&
+                if (model.TryProjectOverlayPoint(pc, out double u, out double v) &&
                     u >= 0 && u <= model.Width && v >= 0 && v <= model.Height)
                 {
                     CameraProjectionModel.MapToUvRect(u, v, model.Width, model.Height, view.UvRect, out double x, out double y);
@@ -235,8 +265,9 @@ namespace XRoboToolkit.UrdfOverlay
         }
 
         /// <summary>
-        /// Near-plane clip -> (sub-sample when distorted) -> project -> 2D clip to image -> uv_rect map.
-        /// Samples outside the distortion domain break the polyline so no folded "fly-back" lines appear.
+        /// Frustum clip (near plane z = 4 cm + 1.25x guard planes) -> (sub-sample when distorted) ->
+        /// guarded project -> 2D clip to image -> uv_rect map. Samples outside the distortion domain
+        /// break the polyline so no folded "fly-back" lines appear.
         /// </summary>
         public void AddSegment(
             CameraViewDef view,
@@ -247,7 +278,7 @@ namespace XRoboToolkit.UrdfOverlay
             float widthPx,
             List<OverlayLine> lines)
         {
-            if (!CameraProjectionModel.ClipSegmentToNearPlane(ref a, ref b))
+            if (!model.ClipSegmentToOverlayFrustum(ref a, ref b))
             {
                 return;
             }
@@ -258,7 +289,7 @@ namespace XRoboToolkit.UrdfOverlay
             for (int i = 0; i <= samples; i++)
             {
                 Vec3d p = Vec3d.Lerp(a, b, (double)i / samples);
-                if (!model.TryProjectCameraPoint(p, out double u, out double v))
+                if (!model.TryProjectOverlayPoint(p, out double u, out double v))
                 {
                     havePrev = false;
                     continue;

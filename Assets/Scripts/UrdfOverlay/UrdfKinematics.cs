@@ -163,6 +163,8 @@ namespace XRoboToolkit.UrdfOverlay
         private readonly int[] _parentLinkIndex;
         private readonly int[] _childLinkIndex;
         private readonly int[] _mimicRefIndex;
+        /// <summary>Per joint: SEI index of the same-side legacy Dex1 motor joint (-1 when not applicable).</summary>
+        private readonly int[] _dex1MotorSeiIndex;
         private readonly Dictionary<string, int> _linkIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _jointIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly List<string> _linkNames = new List<string>();
@@ -170,6 +172,26 @@ namespace XRoboToolkit.UrdfOverlay
         private readonly double[] _qRaw;
         private readonly RigidTransform[] _linkPoses;
         private readonly bool[] _linkValid;
+
+        public const string Dex1FingerJointSuffix = "_dex1_finger_joint_1";
+        public const string Dex1MotorJointSuffix = "_dex1_motor_joint";
+        /// <summary>hand_state_provider.cpp: q_finger_m = -0.02 + 0.00809090909090909 * q_motor_rad.</summary>
+        public const double Dex1MotorToFingerScale = 0.00809090909090909;
+        public const double Dex1FingerMin = -0.02;
+        public const double Dex1FingerMax = 0.0245;
+
+        /// <summary>
+        /// Legacy MCAP compatibility (robot22 era): converts a raw Dex1 motor angle (rad) to the URDF
+        /// prismatic finger_joint_1 position (m), clamped to the URDF limits [-0.02, 0.0245].
+        /// </summary>
+        public static double Dex1MotorToFingerMeters(double qMotorRad)
+        {
+            double q = Dex1FingerMin + Dex1MotorToFingerScale * qMotorRad;
+            return q < Dex1FingerMin ? Dex1FingerMin : q > Dex1FingerMax ? Dex1FingerMax : q;
+        }
+
+        /// <summary>Number of finger joints driven through the legacy *_dex1_motor_joint fallback.</summary>
+        public int Dex1MotorFallbackCount { get; }
 
         public string RootLink { get; }
         public IReadOnlyList<string> Warnings => _warnings;
@@ -234,6 +256,7 @@ namespace XRoboToolkit.UrdfOverlay
             _parentLinkIndex = new int[n];
             _childLinkIndex = new int[n];
             _mimicRefIndex = new int[n];
+            _dex1MotorSeiIndex = new int[n];
             _q = new double[n];
             _qRaw = new double[n];
             for (int i = 0; i < n; i++)
@@ -260,6 +283,32 @@ namespace XRoboToolkit.UrdfOverlay
                     }
                 }
             }
+
+            // Dex1 dual compatibility: live teleop_server streams *_dex1_finger_joint_1 (meters, sei_index
+            // 29/30); legacy MCAPs stream *_dex1_motor_joint (motor radians) leaving finger sei_index = -1.
+            List<string> seiNames = bundle.SeiJointNames ?? new List<string>();
+            int fallbacks = 0;
+            for (int i = 0; i < n; i++)
+            {
+                _dex1MotorSeiIndex[i] = -1;
+                UrdfJointDef j = _orderedJoints[i];
+                if (j.SeiIndex >= 0 || j.Name == null || !j.Name.EndsWith(Dex1FingerJointSuffix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                string motor = j.Name.Substring(0, j.Name.Length - Dex1FingerJointSuffix.Length) + Dex1MotorJointSuffix;
+                int motorIndex = seiNames.IndexOf(motor);
+                if (motorIndex < 0 && _jointIndex.TryGetValue(motor, out int motorJoint))
+                {
+                    motorIndex = _orderedJoints[motorJoint].SeiIndex;
+                }
+                if (motorIndex >= 0)
+                {
+                    _dex1MotorSeiIndex[i] = motorIndex;
+                    fallbacks++;
+                }
+            }
+            Dex1MotorFallbackCount = fallbacks;
 
             _linkPoses = new RigidTransform[_linkNames.Count];
             _linkValid = new bool[_linkNames.Count];
@@ -311,6 +360,15 @@ namespace XRoboToolkit.UrdfOverlay
                 UrdfJointDef j = _orderedJoints[i];
                 int idx = j.SeiIndex;
                 _qRaw[i] = idx >= 0 && seiPositions != null && idx < seiPositions.Count ? seiPositions[idx] : 0.0;
+                int motorIdx = _dex1MotorSeiIndex[i];
+                if (idx < 0 && motorIdx >= 0 && seiPositions != null && motorIdx < seiPositions.Count)
+                {
+                    double qMotor = seiPositions[motorIdx];
+                    if (!double.IsNaN(qMotor) && !double.IsInfinity(qMotor))
+                    {
+                        _qRaw[i] = Dex1MotorToFingerMeters(qMotor);
+                    }
+                }
             }
             // Mimic joints (support chains of mimics; bounded iterations guard cycles).
             for (int i = 0; i < n; i++)
@@ -355,6 +413,23 @@ namespace XRoboToolkit.UrdfOverlay
                 _linkPoses[child] = _linkPoses[parent] * local;
                 _linkValid[child] = true;
             }
+        }
+
+        /// <summary>Link index for allocation-free per-frame pose queries (-1 when unknown).</summary>
+        public int GetLinkIndex(string link)
+        {
+            return link != null && _linkIndex.TryGetValue(link, out int index) ? index : -1;
+        }
+
+        public bool TryGetLinkPose(int linkIndex, out RigidTransform pose)
+        {
+            if (linkIndex >= 0 && linkIndex < _linkValid.Length && _linkValid[linkIndex])
+            {
+                pose = _linkPoses[linkIndex];
+                return true;
+            }
+            pose = RigidTransform.Identity;
+            return false;
         }
 
         public bool TryGetLinkPose(string link, out RigidTransform pose)

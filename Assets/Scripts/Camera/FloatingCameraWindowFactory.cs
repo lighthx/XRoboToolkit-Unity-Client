@@ -784,6 +784,18 @@ public static class FloatingCameraWindowFactory
         overlayGraphic.TrackedVideoRect = videoObj.GetComponent<RectTransform>();
         overlayGraphic.SyncToTrackedRect();
 
+        // Translucent 3D URDF mesh overlay (RenderTexture from UrdfMeshOverlayRenderer). Child of the
+        // overlay graphic -> identical aspect-fit rect as VideoImage; never a raycast target.
+        GameObject meshOverlayObj = CreateUiObject("UrdfMeshOverlay", overlayObj.transform);
+        StretchFill(meshOverlayObj.GetComponent<RectTransform>());
+        RawImage meshOverlayImage = meshOverlayObj.AddComponent<RawImage>();
+        meshOverlayImage.color = Color.white;
+        meshOverlayImage.material = null;
+        meshOverlayImage.uvRect = new Rect(0f, 0f, 1f, 1f);
+        meshOverlayImage.raycastTarget = false;
+        meshOverlayImage.texture = null;
+        meshOverlayImage.enabled = false;
+
         // Opaque No-Signal placeholder shown when waiting or after stream timeout/disconnect
         // so operators are never misled by a frozen stale frame.
         GameObject noSignalObj = CreateUiObject("NoSignalOverlay", videoViewportObj.transform);
@@ -1016,6 +1028,7 @@ public static class FloatingCameraWindowFactory
         CalibrationOverlayController overlayController = root.AddComponent<CalibrationOverlayController>();
         overlayController.Window = window;
         overlayController.Overlay = overlayGraphic;
+        overlayController.MeshImage = meshOverlayImage;
         overlayController.BadgeLabel = calibBadgeText;
         overlayController.ToggleLabel = skeletonBtnTxt;
         overlayController.ToggleImage = skeletonBtnImg;
