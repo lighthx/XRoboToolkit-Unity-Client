@@ -495,6 +495,78 @@ public static class CalibrationLiveQaSelfTest
         t.Check(allOk.IsAllReady && allOk.ReadyCameraCount == 4 && !allOk.HasAnyUnreadyCamera,
             "full all_ready payload passes every camera, target, and top-level gate");
 
+        // 6. P1-1 regression: real live_qa_http payload format omitting corners_ok / missing_corners / all_ready
+        //    with corner-cluster cell counts == 1 (and cell_target_count == 2) + stereo dual grids with count == 1.
+        //    Local fallback MUST use > 0 (matching robot live_qa_http & StarBase), NOT >= cell_target_count,
+        //    so ready_to_finalize=true yields IsAllReady=true!
+        string realServerFormatJson = @"{
+  ""schema_version"": 1,
+  ""active"": true,
+  ""state"": ""streaming"",
+  ""stage"": ""intrinsic"",
+  ""session_id"": ""sess-real-live-qa"",
+  ""seq"": 5,
+  ""ready_to_finalize"": true,
+  ""stereo_overlap"": { ""valid_pairs"": 22, ""target_pairs"": 20, ""ready"": true },
+  ""handeye"": {
+    ""left"": { ""samples"": 12, ""target"": 12, ""ready"": true },
+    ""right"": { ""samples"": 12, ""target"": 12, ""ready"": true }
+  },
+  ""fk"": { ""samples"": 18, ""target"": 18, ""ready"": true },
+  ""cameras"": [
+    {
+      ""camera_id"": ""head_left"",
+      ""status"": ""ready"",
+      ""cell_target_count"": 2,
+      ""coverage_cells"": [1,0,1,0,1, 0,1,1,1,0, 1,1,2,1,1, 0,1,1,1,0, 1,0,1,0,1]
+    },
+    {
+      ""camera_id"": ""head_right"",
+      ""status"": ""ready"",
+      ""cell_target_count"": 2,
+      ""coverage_cells"": [0,1,1,1,0, 1,1,1,1,1, 1,1,2,1,1, 1,1,1,1,1, 0,1,1,1,0]
+    },
+    {
+      ""camera_id"": ""left_wrist"",
+      ""status"": ""ready"",
+      ""cell_target_count"": 2,
+      ""coverage_cells"": [1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 0,0,0,0,1, 1,0,0,0,1]
+    },
+    {
+      ""camera_id"": ""right_wrist"",
+      ""status"": ""ready"",
+      ""cell_target_count"": 2,
+      ""coverage_cells"": [0,0,1,0,0, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 0,1,1,1,0]
+    }
+  ],
+  ""targets"": [
+    {
+      ""target_id"": ""stereo:head"",
+      ""kind"": ""stereo"",
+      ""status"": ""ready"",
+      ""ready"": true,
+      ""cell_target_count"": 2,
+      ""valid_pairs"": 22,
+      ""target_pairs"": 20,
+      ""left_coverage_cells"": [1,1,1,1,1, 1,1,1,1,1, 1,1,1,0,0, 0,0,0,0,0, 0,0,0,0,0],
+      ""right_coverage_cells"": [1,1,1,1,1, 1,1,1,1,1, 1,1,0,0,0, 0,0,0,0,0, 0,0,0,0,0]
+    }
+  ]
+}";
+        t.Check(CalibrationQaSummary.TryParse(realServerFormatJson, out CalibrationQaSummary realS, out string realErr),
+            $"P1-1: real live_qa_http payload parsed ({realErr})");
+        QaCameraCoverage realHl = realS.FindCameraById("head_left");
+        QaCameraCoverage realLw = realS.FindCameraById("left_wrist");
+        QaTargetCoverage realStereo = realS.FindTargetById("stereo:head");
+        t.Check(realHl != null && realHl.CornersOk && realHl.CoveredCornerCount == 4 && realHl.IsReady,
+            $"P1-1: head_left count=1 cells pass >0 corner & coverage gate (cov={realHl.CoverageRatio:F2}, req={realHl.ReadyCoverage:F2})");
+        t.Check(realLw != null && realLw.CornersOk && realLw.CoveredCornerCount == 4 && realLw.IsReady,
+            $"P1-1: left_wrist count=1 cells pass >0 corner & 0.72 coverage gate (cov={realLw.CoverageRatio:F2}, req={realLw.ReadyCoverage:F2})");
+        t.Near(realStereo.LeftCoverageRatio, 13.0 / 25.0, 1e-5, "P1-1: stereo left_coverage_cells uses >0 (13/25 = 0.52)");
+        t.Near(realStereo.RightCoverageRatio, 12.0 / 25.0, 1e-5, "P1-1: stereo right_coverage_cells uses >0 (12/25 = 0.48)");
+        t.Check(realStereo.IsReady && realS.IsAllReady,
+            "P1-1: real server format with ready_to_finalize=true and count=1 corners/stereo grids evaluates IsAllReady=true");
+
         return t.Checks;
     }
 
@@ -964,6 +1036,52 @@ public static class CalibrationLiveQaSelfTest
         string genAdviceZh = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(noAdv);
         t.Check(genAdviceZh.Contains("缺左上/右下角，请把标定板推到对应角落") && !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(genAdviceZh),
             $"generated plain Zh corner guidance ({genAdviceZh})");
+
+        // P1-2 regression: when IsAllReady == false, contradictory backend "can finish / completed / ready to finalize"
+        // advice MUST NOT be passed through; formatter MUST output gap-driven "keep collecting" copy instead.
+        string contradictoryZhJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 52, ""all_ready"": false,
+  ""summary_advice_zh"": ""采集已完成，全部达标，可以结束标定并提交"",
+  ""summary_advice_en"": ""Coverage ready. Safe to finish and ready to finalize."",
+  ""cameras"": [
+    {
+      ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.48, ""ready_coverage"": 0.72,
+      ""corners_ok"": false, ""missing_corners"": [""bottom_left"", ""bottom_right""], ""status"": ""collecting""
+    }
+  ]
+}";
+        CalibrationQaSummary.TryParse(contradictoryZhJson, out CalibrationQaSummary contraSum, out _);
+        string contraOutZh = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(contraSum);
+        string contraOutEn = CalibrationQaCopyFormatter.FormatSummaryAdviceEn(contraSum);
+        t.Check(!CalibrationQaCopyFormatter.ContainsContradictoryReadyOrFinishCopy(contraOutZh) &&
+                !contraOutZh.Contains("可以结束") && !contraOutZh.Contains("已完成") && !contraOutZh.Contains("可提交") &&
+                contraOutZh.Contains("48%") && contraOutZh.Contains("72%") && contraOutZh.Contains("缺左下/右下"),
+            $"P1-2: contradictory Zh finish advice suppressed when unready ({contraOutZh})");
+        t.Check(!CalibrationQaCopyFormatter.ContainsContradictoryReadyOrFinishCopy(contraOutEn) &&
+                !contraOutEn.ToLowerInvariant().Contains("ready to finalize") &&
+                !contraOutEn.ToLowerInvariant().Contains("safe to finish") &&
+                contraOutEn.Contains("48%") && contraOutEn.Contains(">=72%") && contraOutEn.Contains("BL/BR"),
+            $"P1-2: contradictory En finish advice suppressed when unready ({contraOutEn})");
+
+        // P1-2 edge case: all cameras individually ready, but top-level all_ready=false (e.g. stereo/handeye pending)
+        // with contradictory backend "可结束标定" -> falls back to explicit "尚未全部达标，请继续采集，切勿提前停止".
+        string contradictoryNoWorstJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 53, ""all_ready"": false,
+  ""summary_advice_zh"": ""已达标，可停止采集"",
+  ""summary_advice_en"": ""All ready, you can stop collecting."",
+  ""cameras"": [
+    { ""camera_id"": ""head_left"", ""coverage_ratio"": 0.88, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" }
+  ]
+}";
+        CalibrationQaSummary.TryParse(contradictoryNoWorstJson, out CalibrationQaSummary contraNoWorst, out _);
+        string contraFallbackZh = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(contraNoWorst);
+        string contraFallbackEn = CalibrationQaCopyFormatter.FormatSummaryAdviceEn(contraNoWorst);
+        t.Check(!CalibrationQaCopyFormatter.ContainsContradictoryReadyOrFinishCopy(contraFallbackZh) &&
+                contraFallbackZh.Contains("尚未全部达标") && contraFallbackZh.Contains("切勿提前停止"),
+            $"P1-2: contradictory Zh advice falls back to explicit do-not-stop copy ({contraFallbackZh})");
+        t.Check(!CalibrationQaCopyFormatter.ContainsContradictoryReadyOrFinishCopy(contraFallbackEn) &&
+                contraFallbackEn.ToLowerInvariant().Contains("keep collecting"),
+            $"P1-2: contradictory En advice falls back to explicit keep-collecting copy ({contraFallbackEn})");
 
         // All-ready headline
         CalibrationQaSummary.TryParse(BuildAllReadyPayloadJson(), out CalibrationQaSummary readySum, out _);

@@ -670,6 +670,96 @@ namespace XRoboToolkit.CalibrationQa
             return $"{summary.ReadyCameraCount}/{Mathf.Max(1, summary.Cameras.Count)} cameras ready - keep collecting until all targets pass";
         }
 
+        private static readonly string[] NegatedReadyPhrases =
+        {
+            "尚未全部达标",
+            "未全部达标",
+            "尚未达标",
+            "未达标",
+            "尚未完成",
+            "未完成",
+            "切勿提前停止",
+            "切勿停止",
+            "请勿停止",
+            "不要停止",
+            "勿停止",
+            "不可结束",
+            "不要结束",
+            "请勿结束",
+            "勿结束",
+            "不可提交",
+            "不要提交",
+            "not ready",
+            "do not stop",
+            "don't stop",
+            "cannot finalize",
+            "can't finalize",
+            "not finished",
+            "not complete",
+            "incomplete",
+        };
+
+        private static readonly string[] PositiveFinishOrReadyPhrases =
+        {
+            "可结束",
+            "可以结束",
+            "结束标定",
+            "可停止",
+            "可以停止",
+            "停止采集",
+            "已完成",
+            "采集完成",
+            "采样完成",
+            "标定完成",
+            "可提交",
+            "可以提交",
+            "全部达标",
+            "均已达标",
+            "已全部达标",
+            "全部就绪",
+            "已经达标",
+            "已达标",
+            "可以完成",
+            "可完成",
+            "ready to finalize",
+            "can finalize",
+            "safe to finish",
+            "safe to stop",
+            "you can stop",
+            "can stop",
+            "all ready",
+            "all cameras ready",
+            "coverage ready",
+            "calibration ready",
+            "ready to submit",
+            "ready to solve",
+            "finished",
+            "completed",
+            "complete",
+        };
+
+        public static bool ContainsContradictoryReadyOrFinishCopy(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return false;
+            }
+
+            string normalized = text.Trim().ToLowerInvariant();
+            for (int i = 0; i < NegatedReadyPhrases.Length; i++)
+            {
+                normalized = normalized.Replace(NegatedReadyPhrases[i], " ");
+            }
+            for (int i = 0; i < PositiveFinishOrReadyPhrases.Length; i++)
+            {
+                if (normalized.Contains(PositiveFinishOrReadyPhrases[i]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public static string FormatSummaryAdviceZh(CalibrationQaSummary summary)
         {
             if (summary == null)
@@ -687,6 +777,12 @@ namespace XRoboToolkit.CalibrationQa
             if (summary.IsTerminalState)
             {
                 return !string.IsNullOrEmpty(backendZh) ? backendZh : FormatGateDetailZh(summary);
+            }
+
+            // Never pass through contradictory "ready/can finish/completed" backend copy when IsAllReady == false.
+            if (ContainsContradictoryReadyOrFinishCopy(backendZh))
+            {
+                backendZh = string.Empty;
             }
 
             QaCameraCoverage worst = summary.FindMostLaggingCamera();
@@ -769,6 +865,12 @@ namespace XRoboToolkit.CalibrationQa
             if (summary.IsTerminalState)
             {
                 return !string.IsNullOrEmpty(backendEn) ? backendEn : FormatGateDetailEn(summary);
+            }
+
+            // Never pass through contradictory "ready to finalize / safe to finish" backend copy when IsAllReady == false.
+            if (ContainsContradictoryReadyOrFinishCopy(backendEn))
+            {
+                backendEn = string.Empty;
             }
 
             QaCameraCoverage worst = summary.FindMostLaggingCamera();

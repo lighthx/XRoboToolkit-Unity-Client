@@ -249,17 +249,17 @@ namespace XRoboToolkit.CalibrationQa
 
         /// <summary>
         /// Computes missing 3-cell corner clusters directly from a 5x5 row-major coverage grid.
-        /// Each cluster requires at least one cell with count &gt;= cellTargetCount.
+        /// Matches robot live_qa_http and StarBase semantics: each cluster is covered when at least
+        /// one cell in the cluster has count &gt; 0 (observed &gt;= 1).
         /// Fails closed (returns AllCornersMask) when the grid is missing or malformed.
         /// </summary>
-        public static int ComputeMissingMaskFromGrid(int[] cells, int rows, int cols, int cellTargetCount)
+        public static int ComputeMissingMaskFromGrid(int[] cells, int rows, int cols, int cellTargetCount = 1)
         {
             if (rows != 5 || cols != 5 || cells == null || cells.Length < 25)
             {
                 return AllCornersMask;
             }
 
-            int target = Mathf.Max(1, cellTargetCount);
             int mask = 0;
             for (int i = 0; i < All.Length; i++)
             {
@@ -268,7 +268,7 @@ namespace XRoboToolkit.CalibrationQa
                 bool covered = false;
                 for (int j = 0; j < indices.Length; j++)
                 {
-                    if (cells[indices[j]] >= target)
+                    if (cells[indices[j]] > 0)
                     {
                         covered = true;
                         break;
@@ -1352,11 +1352,10 @@ namespace XRoboToolkit.CalibrationQa
             {
                 return 0f;
             }
-            int target = Mathf.Max(1, cellTargetCount);
             int covered = 0;
             for (int i = 0; i < cells.Length; i++)
             {
-                if (cells[i] >= target)
+                if (cells[i] > 0)
                 {
                     covered++;
                 }
