@@ -730,7 +730,7 @@ namespace XRoboToolkit.CalibrationQa
             placeholder.rectTransform.anchorMax = Vector2.one;
             placeholder.rectTransform.offsetMin = new Vector2(8f, 2f);
             placeholder.rectTransform.offsetMax = new Vector2(-8f, -2f);
-            placeholder.text = "Robot IP or http://ip:18888";
+            placeholder.text = "Robot IP or http://ip:27431";
 
             _hostInputField = inputObj.AddComponent<InputField>();
             _hostInputField.targetGraphic = inputBg;

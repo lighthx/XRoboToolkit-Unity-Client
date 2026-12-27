@@ -100,7 +100,7 @@ namespace XRoboToolkit.CalibrationQa
 
     /// <summary>
     /// Parsed payload for the frozen calib_live_qa_v1 HTTP contract
-    /// (GET http://&lt;robot-ip&gt;:18888/api/qa-summary).
+    /// (GET http://&lt;robot-ip&gt;:27431/api/qa-summary).
     /// </summary>
     public sealed class CalibrationQaSummary
     {

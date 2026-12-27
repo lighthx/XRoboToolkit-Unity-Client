@@ -71,7 +71,7 @@ namespace XRoboToolkit.CalibrationQa
     }
 
     /// <summary>
-    /// Coordinates purely asynchronous LAN HTTP polling of http://&lt;robot-ip&gt;:18888/api/qa-summary
+    /// Coordinates purely asynchronous LAN HTTP polling of http://&lt;robot-ip&gt;:27431/api/qa-summary
     /// (zero touch to 63901 teleop TCP), drives the auto-visibility state machine, pushes 5x5
     /// heatmap overlays onto all open floating camera windows, and manages the compact 2x2 overview card.
     /// </summary>

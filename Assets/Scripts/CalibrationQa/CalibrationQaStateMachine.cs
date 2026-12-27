@@ -34,7 +34,7 @@ namespace XRoboToolkit.CalibrationQa
     }
 
     /// <summary>
-    /// Resolves the HTTP endpoint for GET http://&lt;robot-ip&gt;:18888/api/qa-summary.
+    /// Resolves the HTTP endpoint for GET http://&lt;robot-ip&gt;:27431/api/qa-summary.
     /// Explicit overrides (overview card host override, Android intent extra qa_summary_url)
     /// take precedence for relay-host setups; otherwise auto-discovery follows the strict
     /// priority excluding empty and loopback addresses (127.0.0.1 / localhost / ::1 / 0.0.0.0):
@@ -45,7 +45,7 @@ namespace XRoboToolkit.CalibrationQa
     /// </summary>
     public static class CalibrationQaEndpointResolver
     {
-        public const int DefaultQaPort = 18888;
+        public const int DefaultQaPort = 27431;
         public const string DefaultQaPath = "/api/qa-summary";
         public const string IntentExtraKey = "qa_summary_url";
         public const string ConfigFileName = "qa_summary_url.txt";

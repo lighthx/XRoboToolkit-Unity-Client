@@ -464,27 +464,27 @@ public static class CalibrationLiveQaSelfTest
             PcServiceAddress = "192.168.10.15",
         };
         ResolvedQaEndpoint r1 = CalibrationQaEndpointResolver.Resolve(in all);
-        t.Check(r1.Source == "video_peer" && r1.Url == "http://192.168.10.11:18888/api/qa-summary", $"priority 1 video_peer ({r1.Url})");
+        t.Check(r1.Source == "video_peer" && r1.Url == "http://192.168.10.11:27431/api/qa-summary", $"priority 1 video_peer ({r1.Url})");
 
         // Loopback 127.0.0.1 in video_peer is skipped -> falls back to audio_host
         all.ActiveVideoPeerAddress = "127.0.0.1";
         ResolvedQaEndpoint r2 = CalibrationQaEndpointResolver.Resolve(in all);
-        t.Check(r2.Source == "audio_host" && r2.Url == "http://192.168.10.12:18888/api/qa-summary", "loopback skipped -> audio_host");
+        t.Check(r2.Source == "audio_host" && r2.Url == "http://192.168.10.12:27431/api/qa-summary", "loopback skipped -> audio_host");
 
         // Empty / localhost audio_host skipped -> vision_store
         all.ActiveAudioHost = "localhost";
         ResolvedQaEndpoint r3 = CalibrationQaEndpointResolver.Resolve(in all);
-        t.Check(r3.Source == "vision_store" && r3.Url == "http://192.168.10.13:18888/api/qa-summary", "priority 3 vision_store");
+        t.Check(r3.Source == "vision_store" && r3.Url == "http://192.168.10.13:27431/api/qa-summary", "priority 3 vision_store");
 
         // Vision store empty -> tcp_target
         all.VisionStoreAddress = "";
         ResolvedQaEndpoint r4 = CalibrationQaEndpointResolver.Resolve(in all);
-        t.Check(r4.Source == "tcp_target" && r4.Url == "http://192.168.10.14:18888/api/qa-summary", "priority 4a tcp_target");
+        t.Check(r4.Source == "tcp_target" && r4.Url == "http://192.168.10.14:27431/api/qa-summary", "priority 4a tcp_target");
 
         // tcp_target default 127.0.0.1 skipped -> pc_store
         all.TcpTargetIp = "127.0.0.1";
         ResolvedQaEndpoint r5 = CalibrationQaEndpointResolver.Resolve(in all);
-        t.Check(r5.Source == "pc_store" && r5.Url == "http://192.168.10.15:18888/api/qa-summary", "priority 4b pc_store");
+        t.Check(r5.Source == "pc_store" && r5.Url == "http://192.168.10.15:27431/api/qa-summary", "priority 4b pc_store");
 
         // Intent extra qa_summary_url overrides auto sources (relay != robot IP)
         all.ActiveVideoPeerAddress = "192.168.10.11";
@@ -495,7 +495,7 @@ public static class CalibrationLiveQaSelfTest
         // Manual host override from overview card takes highest precedence
         all.ManualHostOverride = "10.0.0.99";
         ResolvedQaEndpoint rOverride = CalibrationQaEndpointResolver.Resolve(in all);
-        t.Check(rOverride.Source == "override" && rOverride.Url == "http://10.0.0.99:18888/api/qa-summary", "manual override takes precedence");
+        t.Check(rOverride.Source == "override" && rOverride.Url == "http://10.0.0.99:27431/api/qa-summary", "manual override takes precedence");
 
         // All empty/loopback -> invalid
         CalibrationQaEndpointInputs empty = new CalibrationQaEndpointInputs
@@ -510,9 +510,9 @@ public static class CalibrationLiveQaSelfTest
         string savedBefore = CalibrationQaEndpointResolver.LoadHostOverride();
         try
         {
-            t.Check(CalibrationQaEndpointResolver.TrySaveHostOverride("192.168.50.7:18888", out string disp) &&
+            t.Check(CalibrationQaEndpointResolver.TrySaveHostOverride("192.168.50.7:27431", out string disp) &&
                     disp == "192.168.50.7" &&
-                    CalibrationQaEndpointResolver.LoadHostOverride() == "192.168.50.7:18888",
+                    CalibrationQaEndpointResolver.LoadHostOverride() == "192.168.50.7:27431",
                 "host override persistence round-trip");
             CalibrationQaEndpointResolver.ClearHostOverride();
             t.Check(CalibrationQaEndpointResolver.LoadHostOverride() == string.Empty, "host override clear");
@@ -686,7 +686,7 @@ public static class CalibrationLiveQaSelfTest
             CalibrationQaSummary.TryParse(BuildSamplePayloadJson(), out CalibrationQaSummary summary, out _);
             ResolvedQaEndpoint ep = new ResolvedQaEndpoint
             {
-                Url = "http://192.168.123.164:18888/api/qa-summary",
+                Url = "http://192.168.123.164:27431/api/qa-summary",
                 DisplayHost = "192.168.123.164",
                 Source = "video_peer",
             };
