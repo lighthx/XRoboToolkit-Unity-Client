@@ -499,22 +499,19 @@ namespace XRoboToolkit.CalibrationQa
             bool prevHeat = ShouldShowHeatmaps;
             bool prevOverview = ShouldShowOverview;
 
-            ConsecutiveFailures = 0;
-            if (!string.IsNullOrWhiteSpace(etag))
-            {
-                LastEtag = etag.Trim();
-            }
-
             bool sameSession = !string.IsNullOrEmpty(CurrentSessionId) &&
                                string.Equals(CurrentSessionId, parsed.SessionId, StringComparison.Ordinal);
 
-            // Reject strictly older seq within the same session_id (out-of-order protection).
+            // Reject strictly older seq within the same session_id BEFORE touching LastEtag
+            // or liveness timestamps so out-of-order responses can never corrupt ETag/304 keep-alive.
             if (sameSession && CurrentSeq >= 0 && parsed.Seq < CurrentSeq)
             {
                 result.DroppedOutOfOrderSeq = true;
                 LastTransitionReason = $"dropped_stale_seq:{parsed.Seq}<{CurrentSeq}";
                 return result;
             }
+
+            ConsecutiveFailures = 0;
 
             bool isNewNonEmptySession = !string.IsNullOrEmpty(parsed.SessionId) &&
                                         !string.Equals(CurrentSessionId, parsed.SessionId, StringComparison.Ordinal);
@@ -532,6 +529,10 @@ namespace XRoboToolkit.CalibrationQa
 
             if (parsed.IsActiveState)
             {
+                if (!string.IsNullOrWhiteSpace(etag))
+                {
+                    LastEtag = etag.Trim();
+                }
                 LastValidContactRealtime = realtimeNow;
                 _terminalEnteredRealtime = -1f;
                 _activeTerminalKey = string.Empty;
@@ -566,6 +567,11 @@ namespace XRoboToolkit.CalibrationQa
                     LastTransitionReason = "terminal_already_dismissed";
                     result.VisibilityChanged = prevHeat != ShouldShowHeatmaps || prevOverview != ShouldShowOverview;
                     return result;
+                }
+
+                if (!string.IsNullOrWhiteSpace(etag))
+                {
+                    LastEtag = etag.Trim();
                 }
 
                 bool enteredFreshTerminal = !string.Equals(_activeTerminalKey, terminalKey, StringComparison.Ordinal) ||
@@ -607,9 +613,20 @@ namespace XRoboToolkit.CalibrationQa
         /// but if the current session is active we MUST refresh LastValidContactRealtime
         /// so stale_after_ms does not falsely expire an online idle-progress session.
         /// </summary>
-        public QaStateUpdateResult ApplyHttp304(float realtimeNow)
+        public QaStateUpdateResult ApplyHttp304(float realtimeNow, string responseEtag = null)
         {
             QaStateUpdateResult result = default;
+
+            // If the 304 response carries an ETag that mismatches our accepted LastEtag,
+            // do not refresh keep-alive so stale/mismatched cache state cannot keep old grids alive.
+            if (!string.IsNullOrWhiteSpace(responseEtag) &&
+                !string.IsNullOrEmpty(LastEtag) &&
+                !string.Equals(responseEtag.Trim(), LastEtag, StringComparison.Ordinal))
+            {
+                LastTransitionReason = "ignored_304_etag_mismatch";
+                return Tick(realtimeNow);
+            }
+
             ConsecutiveFailures = 0;
 
             if (CurrentSummary != null && CurrentSummary.IsActiveState)

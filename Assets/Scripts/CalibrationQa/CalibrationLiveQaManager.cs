@@ -364,7 +364,8 @@ namespace XRoboToolkit.CalibrationQa
 
                 if (request.responseCode == 304)
                 {
-                    result = _stateMachine.ApplyHttp304(now);
+                    string etag304 = request.GetResponseHeader("ETag");
+                    result = _stateMachine.ApplyHttp304(now, etag304);
                 }
                 else if (request.result == UnityWebRequest.Result.Success && request.responseCode == 200)
                 {

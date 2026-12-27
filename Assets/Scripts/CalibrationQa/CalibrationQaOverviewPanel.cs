@@ -21,8 +21,13 @@ namespace XRoboToolkit.CalibrationQa
         public const float CanvasScale = 0.00075f;
         public const float PanelWidthPx = 640f;
         public const float PanelHeightPx = 568f;
+        public const float GrabHandleOffsetBelowCardPx = 24f;
+        public const float GrabHandleColliderHeightPx = 36f;
         public const float DefaultDistanceMeters = 1.32f;
-        public const float DefaultVerticalOffsetMeters = 0.36f;
+        // HEAD window top (with outward border) sits at +0.20325m at 1.35m;
+        // overview bottom (including grab handle collider) sits 0.2445m below panel center.
+        // +0.50m keeps >5.2cm world-Y clearance and >2.4deg ray clearance above HEAD top.
+        public const float DefaultVerticalOffsetMeters = 0.50f;
 
         private sealed class CameraTileView
         {

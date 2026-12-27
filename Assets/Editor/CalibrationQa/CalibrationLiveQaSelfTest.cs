@@ -285,11 +285,13 @@ public static class CalibrationLiveQaSelfTest
         t.Check(!rDup.DataChanged && !rDup.DroppedOutOfOrderSeq && Math.Abs(sm.LastValidContactRealtime - 40.0f) < 1e-5f,
             "duplicate seq refreshes liveness with DataChanged=false");
 
-        // 5. Out-of-order seq < current is dropped
+        // 5. Out-of-order seq < current is dropped without overwriting LastEtag or refreshing keep-alive
         CalibrationQaSummary.TryParse(BuildSamplePayloadJson(active: true, state: "streaming", sessionId: "S1", seq: 9), out CalibrationQaSummary s1Seq9, out _);
         QaStateUpdateResult rStaleSeq = sm.ApplyHttp200(s1Seq9, "\"etag-9\"", 41.0f);
         t.Check(rStaleSeq.DroppedOutOfOrderSeq && !rStaleSeq.DataChanged && sm.CurrentSeq == 10,
             "out-of-order seq dropped without regressing state");
+        t.Check(sm.LastEtag == "\"etag-10\"" && Math.Abs(sm.LastValidContactRealtime - 40.0f) < 1e-5f,
+            "dropped out-of-order 200 preserves previous accepted ETag and does not refresh liveness");
 
         // 6. Manual QA OFF hides current session S1, but new session S2 auto-restores visibility!
         QaStateUpdateResult rUserOff = sm.SetUserEnabled(false);
@@ -333,6 +335,27 @@ public static class CalibrationLiveQaSelfTest
         sm.ApplyHttp200(s3Done, "\"etag-s3-6\"", 72.0f);
         t.Check(sm.Phase == QaVisibilityPhase.HiddenIdle && !sm.ShouldShowAnyUi,
             "dismissed terminal state does not re-open on subsequent probes");
+
+        // 9. P1-2 regression: high seq 200 -> out-of-order low seq 200 (with new ETag) dropped & ETag unchanged
+        // -> subsequent 304 for stale ETag cannot falsely keep alive stale heatmap past stale_after_ms
+        CalibrationQaStateMachine smP1 = new CalibrationQaStateMachine();
+        CalibrationQaSummary.TryParse(BuildSamplePayloadJson(active: true, state: "streaming", sessionId: "S4", seq: 20, staleAfterMs: 6000), out CalibrationQaSummary s4Seq20, out _);
+        CalibrationQaSummary.TryParse(BuildSamplePayloadJson(active: true, state: "streaming", sessionId: "S4", seq: 15, staleAfterMs: 6000), out CalibrationQaSummary s4Seq15, out _);
+        smP1.ApplyHttp200(s4Seq20, "\"etag-20\"", 100.0f);
+        QaStateUpdateResult p1Drop = smP1.ApplyHttp200(s4Seq15, "\"etag-15\"", 104.0f);
+        t.Check(p1Drop.DroppedOutOfOrderSeq && smP1.CurrentSeq == 20 && smP1.LastEtag == "\"etag-20\"" &&
+                Math.Abs(smP1.LastValidContactRealtime - 100.0f) < 1e-5f,
+            "P1-2: dropped low-seq 200 keeps accepted ETag \"etag-20\" and original contact timestamp");
+        QaStateUpdateResult p1Bad304 = smP1.ApplyHttp304(105.0f, "\"etag-15\"");
+        t.Check(Math.Abs(smP1.LastValidContactRealtime - 100.0f) < 1e-5f && !p1Bad304.ClearedByStaleTimeout,
+            "P1-2: 304 carrying mismatched stale ETag does not refresh keep-alive");
+        QaStateUpdateResult p1Expire = smP1.Tick(106.5f);
+        t.Check(p1Expire.ClearedByStaleTimeout && smP1.Phase == QaVisibilityPhase.HiddenIdle &&
+                smP1.CurrentSummary == null && smP1.LastEtag == string.Empty,
+            "P1-2: stale heatmap clears after stale_after_ms without being kept alive");
+        smP1.ApplyHttp304(107.0f, "\"etag-15\"");
+        t.Check(smP1.Phase == QaVisibilityPhase.HiddenIdle && !smP1.ShouldShowAnyUi,
+            "P1-2: subsequent 304 after stale clear cannot revive hidden state");
 
         return t.Checks;
     }
@@ -603,12 +626,37 @@ public static class CalibrationLiveQaSelfTest
             qaBtn.onClick.Invoke();
             t.Check(CalibrationLiveQaManager.QaOverlayEnabled && qaLbl.text == "QA ON", "clicking QaToggleBtn switches back to QA ON");
 
-            // 2x2 Overview panel creation, hidden-by-default, rendering, and host override editor
+            // 2x2 Overview panel creation, hidden-by-default, rendering, and host override editor.
+            // Spawn both HEAD window (slot 1 of 3) and overview panel at their exact production default poses
+            // relative to viewerPos = (0, 1.5, 0) so we can assert zero occlusion (P1-1 regression).
+            Vector3 viewerPos = new Vector3(0f, 1.5f, 0f);
+            Quaternion viewerRot = Quaternion.identity;
+            MultiCameraPortUtility.ComputeSpawnPose(
+                MultiCameraPortUtility.ResolveSlotIndex(MultiCameraPortUtility.HeadCameraPort, 1),
+                3,
+                viewerPos,
+                viewerRot,
+                out Vector3 headSpawnPos,
+                out Quaternion headSpawnRot);
+            window.transform.position = headSpawnPos;
+            window.transform.rotation = headSpawnRot;
+
+            MultiCameraPortUtility.ComputeSpawnPose(
+                0,
+                1,
+                viewerPos,
+                viewerRot,
+                out Vector3 overviewSpawnPos,
+                out Quaternion overviewSpawnRot,
+                distanceMeters: CalibrationQaOverviewPanel.DefaultDistanceMeters,
+                arcStepDegrees: 0f,
+                verticalOffsetMeters: CalibrationQaOverviewPanel.DefaultVerticalOffsetMeters);
+
             bool hideCalled = false;
             overview = CalibrationQaOverviewPanel.Create(
                 null,
-                new Vector3(0f, 1.8f, 1.32f),
-                Quaternion.identity,
+                overviewSpawnPos,
+                overviewSpawnRot,
                 onHideRequested: () => hideCalled = true,
                 onHostOverrideSubmitted: null,
                 onHostOverrideCleared: null,
@@ -617,6 +665,23 @@ public static class CalibrationLiveQaSelfTest
             t.Check(overview.GetComponent<XRGrabInteractable>() != null &&
                     overview.GetComponentInChildren<FloatingWindowPointerDragger>(true) != null,
                 "overview panel is draggable via XRGrabInteractable + FloatingWindowPointerDragger");
+
+            // P1-1 regression: default overview bottom (including GrabHandleBar & all BoxColliders)
+            // must sit strictly above HEAD window top (including BorderOverlay, Header, VideoViewport)
+            // both in world Y and in viewer-eye ray elevation (zero overlap / zero occlusion).
+            overview.SetVisible(true);
+            Canvas.ForceUpdateCanvases();
+            float headMaxWorldY = MaxWorldY(window.transform.Find("Canvas/BorderOverlay"), window.GetComponents<BoxCollider>());
+            float overviewMinWorldY = MinWorldY(
+                overview.transform.Find("Canvas/Frame"),
+                overview.transform.Find("Canvas/GrabHandleBar"),
+                overview.GetComponents<BoxCollider>());
+            t.Check(overviewMinWorldY > headMaxWorldY + 0.02f,
+                $"P1-1: overview bottom ({overviewMinWorldY:F4}m) strictly above HEAD top ({headMaxWorldY:F4}m)");
+            float headTopElev = Mathf.Atan2(headMaxWorldY - viewerPos.y, headSpawnPos.z - viewerPos.z);
+            float overviewBotElev = Mathf.Atan2(overviewMinWorldY - viewerPos.y, overviewSpawnPos.z - viewerPos.z);
+            t.Check(overviewBotElev > headTopElev + 0.01f,
+                $"P1-1: overview bottom ray elevation ({overviewBotElev * Mathf.Rad2Deg:F2}deg) > HEAD top ({headTopElev * Mathf.Rad2Deg:F2}deg)");
 
             CalibrationQaSummary.TryParse(BuildSamplePayloadJson(), out CalibrationQaSummary summary, out _);
             ResolvedQaEndpoint ep = new ResolvedQaEndpoint
@@ -668,5 +733,65 @@ public static class CalibrationLiveQaSelfTest
             max = Vector2.Max(max, local);
         }
         return Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+    }
+
+    private static float MaxWorldY(Transform uiTarget, BoxCollider[] colliders)
+    {
+        float maxY = float.NegativeInfinity;
+        if (uiTarget != null)
+        {
+            RectTransform rt = uiTarget.GetComponent<RectTransform>();
+            if (rt != null)
+            {
+                Vector3[] corners = new Vector3[4];
+                rt.GetWorldCorners(corners);
+                for (int i = 0; i < 4; i++)
+                {
+                    if (corners[i].y > maxY) maxY = corners[i].y;
+                }
+            }
+        }
+        if (colliders != null)
+        {
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                BoxCollider c = colliders[i];
+                if (c == null) continue;
+                Vector3 topLocal = c.center + new Vector3(0f, c.size.y * 0.5f, 0f);
+                float topWorldY = c.transform.TransformPoint(topLocal).y;
+                if (topWorldY > maxY) maxY = topWorldY;
+            }
+        }
+        return maxY;
+    }
+
+    private static float MinWorldY(Transform frameTarget, Transform handleTarget, BoxCollider[] colliders)
+    {
+        float minY = float.PositiveInfinity;
+        Transform[] targets = { frameTarget, handleTarget };
+        for (int t = 0; t < targets.Length; t++)
+        {
+            if (targets[t] == null) continue;
+            RectTransform rt = targets[t].GetComponent<RectTransform>();
+            if (rt == null) continue;
+            Vector3[] corners = new Vector3[4];
+            rt.GetWorldCorners(corners);
+            for (int i = 0; i < 4; i++)
+            {
+                if (corners[i].y < minY) minY = corners[i].y;
+            }
+        }
+        if (colliders != null)
+        {
+            for (int i = 0; i < colliders.Length; i++)
+            {
+                BoxCollider c = colliders[i];
+                if (c == null) continue;
+                Vector3 botLocal = c.center - new Vector3(0f, c.size.y * 0.5f, 0f);
+                float botWorldY = c.transform.TransformPoint(botLocal).y;
+                if (botWorldY < minY) minY = botWorldY;
+            }
+        }
+        return minY;
     }
 }
