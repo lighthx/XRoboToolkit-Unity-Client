@@ -728,7 +728,9 @@ namespace XRoboToolkit.CalibrationQa
             "you can stop",
             "can stop",
             "all ready",
+            "all targets ready",
             "all cameras ready",
+            "finish recording",
             "coverage ready",
             "calibration ready",
             "ready to submit",
@@ -779,8 +781,10 @@ namespace XRoboToolkit.CalibrationQa
                 return !string.IsNullOrEmpty(backendZh) ? backendZh : FormatGateDetailZh(summary);
             }
 
-            // Never pass through contradictory "ready/can finish/completed" backend copy when IsAllReady == false.
-            if (ContainsContradictoryReadyOrFinishCopy(backendZh))
+            // Structural guard: whenever server claims ready_to_finalize/all_ready while PICO hard gate
+            // determines IsAllReady == false, unconditionally drop backend advice; also filter contradictory phrases.
+            bool serverClaimedReady = !summary.IsAllReady && (summary.ReadyToFinalize || summary.AllReady);
+            if (serverClaimedReady || ContainsContradictoryReadyOrFinishCopy(backendZh))
             {
                 backendZh = string.Empty;
             }
@@ -867,8 +871,10 @@ namespace XRoboToolkit.CalibrationQa
                 return !string.IsNullOrEmpty(backendEn) ? backendEn : FormatGateDetailEn(summary);
             }
 
-            // Never pass through contradictory "ready to finalize / safe to finish" backend copy when IsAllReady == false.
-            if (ContainsContradictoryReadyOrFinishCopy(backendEn))
+            // Structural guard: whenever server claims ready_to_finalize/all_ready while PICO hard gate
+            // determines IsAllReady == false, unconditionally drop backend advice; also filter contradictory phrases.
+            bool serverClaimedReady = !summary.IsAllReady && (summary.ReadyToFinalize || summary.AllReady);
+            if (serverClaimedReady || ContainsContradictoryReadyOrFinishCopy(backendEn))
             {
                 backendEn = string.Empty;
             }

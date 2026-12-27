@@ -1083,6 +1083,34 @@ public static class CalibrationLiveQaSelfTest
                 contraFallbackEn.ToLowerInvariant().Contains("keep collecting"),
             $"P1-2: contradictory En advice falls back to explicit keep-collecting copy ({contraFallbackEn})");
 
+        // P1-2 R2 regression: real robot live_qa_http.py English copy "All targets ready, finish recording"
+        // with ready_to_finalize=true while PICO hard gate evaluates IsAllReady=false MUST be discarded
+        // structurally (and also caught by phrase guard when ready_to_finalize=false).
+        string realRobotFinishCopyJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 54,
+  ""ready_to_finalize"": true,
+  ""summary_advice_zh"": ""覆盖充分，可结束录制"",
+  ""summary_advice_en"": ""All targets ready, finish recording"",
+  ""cameras"": [
+    {
+      ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.60, ""ready_coverage"": 0.72,
+      ""corners_ok"": false, ""missing_corners"": [""bottom_left""], ""status"": ""collecting""
+    }
+  ]
+}";
+        CalibrationQaSummary.TryParse(realRobotFinishCopyJson, out CalibrationQaSummary r2Contra, out _);
+        string r2Zh = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(r2Contra);
+        string r2En = CalibrationQaCopyFormatter.FormatSummaryAdviceEn(r2Contra);
+        t.Check(!r2Contra.IsAllReady && r2Contra.ReadyToFinalize, "P1-2 R2: hard gate keeps IsAllReady=false when camera unready despite ready_to_finalize=true");
+        t.Check(!r2Zh.Contains("结束录制") && !r2Zh.Contains("All targets ready") && !r2Zh.Contains("finish recording") &&
+                r2Zh.Contains("60%") && r2Zh.Contains("72%") && r2Zh.Contains("缺左下"),
+            $"P1-2 R2: structural guard drops backend Zh finish copy when server ready_to_finalize disagrees ({r2Zh})");
+        t.Check(!r2En.ToLowerInvariant().Contains("finish recording") && !r2En.ToLowerInvariant().Contains("all targets ready") &&
+                r2En.Contains("60%") && r2En.Contains(">=72%") && r2En.Contains("BL"),
+            $"P1-2 R2: structural guard drops real robot En 'All targets ready, finish recording' ({r2En})");
+        t.Check(CalibrationQaCopyFormatter.ContainsContradictoryReadyOrFinishCopy("All targets ready, finish recording"),
+            "P1-2 R2: phrase list also catches 'All targets ready, finish recording' as double insurance");
+
         // All-ready headline
         CalibrationQaSummary.TryParse(BuildAllReadyPayloadJson(), out CalibrationQaSummary readySum, out _);
         t.Check(CalibrationQaCopyFormatter.FormatGateHeadlineZh(readySum) == "全部达标·可结束标定", "all_ready Zh headline exact");
