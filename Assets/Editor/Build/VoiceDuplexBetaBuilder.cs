@@ -10,8 +10,8 @@ public static class VoiceDuplexBetaBuilder
 {
     private const string DefaultApplicationIdentifier = "com.xrobotoolkit.client.multicam";
     private const string DefaultProductName = "XRoboToolkitMultiCam";
-    private const string DefaultVersionName = "1.2.0-qa.1";
-    private const int DefaultVersionCode = 17;
+    private const string DefaultVersionName = "1.2.0-qa.2";
+    private const int DefaultVersionCode = 18;
     private const int TargetSdkApiLevel = 31;
 
     [MenuItem("Build/Voice Duplex Beta APK")]

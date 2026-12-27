@@ -11,23 +11,47 @@ namespace XRoboToolkit.CalibrationQa
 {
     /// <summary>
     /// Compact, draggable 3D WorldSpace 2x2 calibration QA overview card following SpatialUiStyle.
-    /// Displays all 4 camera 5x5 coverage heatmaps (HEAD L / HEAD R / LEFT W / RIGHT W),
-    /// stereo_overlap, handeye left/right, FK, handeye_pair, overall progress, ready_to_finalize,
-    /// font-safe advice banner, manual hide button, and collapsible host override controls.
+    /// Enforces unified hard-gate visibility:
+    ///   - Prominent top warning banner: "未达标·继续采集（勿停止）" whenever any camera coverage
+    ///     is below ready_coverage, any 3-cell corner cluster is missing, or all_ready is false.
+    ///   - STRICTLY NO GREEN HIGHLIGHT when unready: amber / orange-red warning palette for all
+    ///     unready elements; green lights up ONLY on a camera with status=="ready" (and 4/4 corners)
+    ///     and on the top-level banner ONLY when all_ready==true (with zero unready channels).
+    ///   - Plain Chinese advice (or font-safe English fallback when no CJK glyphs exist) with
+    ///     zero leaked internal schema keys.
     /// Hidden completely whenever calibration is idle/inactive.
     /// </summary>
     public sealed class CalibrationQaOverviewPanel : MonoBehaviour
     {
         public const float CanvasScale = 0.00075f;
         public const float PanelWidthPx = 640f;
-        public const float PanelHeightPx = 568f;
+        public const float PanelHeightPx = 616f;
         public const float GrabHandleOffsetBelowCardPx = 24f;
         public const float GrabHandleColliderHeightPx = 36f;
         public const float DefaultDistanceMeters = 1.32f;
         // HEAD window top (with outward border) sits at +0.20325m at 1.35m;
-        // overview bottom (including grab handle collider) sits 0.2445m below panel center.
-        // +0.50m keeps >5.2cm world-Y clearance and >2.4deg ray clearance above HEAD top.
-        public const float DefaultVerticalOffsetMeters = 0.50f;
+        // overview bottom (including grab handle collider) sits 0.2625m below panel center.
+        // +0.52m keeps >5.4cm world-Y clearance and >2.5deg ray clearance above HEAD top.
+        public const float DefaultVerticalOffsetMeters = 0.52f;
+
+        // Hard-gate semantic colors:
+        // - Unready: strictly amber / orange-red (NEVER green)
+        // - Ready: emerald green ONLY when hard gate passes
+        // - Failed/Aborted: red
+        public static readonly Color GateReadyColor = new Color(0.204f, 0.827f, 0.600f, 1f);            // #34D399
+        public static readonly Color GateReadyBannerBg = new Color(0.08f, 0.30f, 0.22f, 0.96f);
+        public static readonly Color GateReadyBadgeBg = new Color(0.13f, 0.50f, 0.36f, 0.96f);
+        public static readonly Color GateWarningAmberColor = new Color(0.961f, 0.620f, 0.043f, 1f);     // #F59E0B
+        public static readonly Color GateWarningOrangeRedColor = new Color(0.945f, 0.345f, 0.145f, 1f); // #F15825
+        public static readonly Color GateWarningBannerBg = new Color(0.42f, 0.14f, 0.05f, 0.96f);
+        public static readonly Color GateWarningBadgeBg = new Color(0.76f, 0.26f, 0.08f, 0.96f);
+        public static readonly Color GateFailedColor = new Color(0.973f, 0.443f, 0.443f, 1f);           // #F87171
+        public static readonly Color GateFailedBannerBg = new Color(0.42f, 0.10f, 0.12f, 0.96f);
+
+        public static bool IsGreenHighlight(Color c)
+        {
+            return c.g > c.r + 0.12f && c.g > 0.35f;
+        }
 
         private sealed class CameraTileView
         {
@@ -64,14 +88,6 @@ namespace XRoboToolkit.CalibrationQa
             "RIGHT W",
         };
 
-        private static readonly Color[] CanonicalCameraAccents =
-        {
-            SpatialUiStyle.HeadCameraColor,
-            SpatialUiStyle.HeadCameraColor,
-            SpatialUiStyle.LeftCameraColor,
-            SpatialUiStyle.RightCameraColor,
-        };
-
         private readonly CameraTileView[] _tiles = new CameraTileView[4];
         private MetricChipView _stereoChip;
         private MetricChipView _handeyeLeftChip;
@@ -83,7 +99,12 @@ namespace XRoboToolkit.CalibrationQa
         private Text _statePillText;
         private Image _statePillBg;
         private Text _endpointSubtitleText;
+        private Image _gateBannerBg;
+        private Image _gateBannerAccent;
+        private Text _gateBannerTitleText;
+        private Text _gateBannerDetailText;
         private RectTransform _progressFillRect;
+        private Image _progressFillImg;
         private Text _progressLabelText;
         private Image _readyBadgeBg;
         private Text _readyBadgeText;
@@ -108,6 +129,67 @@ namespace XRoboToolkit.CalibrationQa
         public string LastRenderedAdvice => _adviceText != null ? _adviceText.text : string.Empty;
         public string LastStatePillText => _statePillText != null ? _statePillText.text : string.Empty;
         public string LastEndpointSubtitle => _endpointSubtitleText != null ? _endpointSubtitleText.text : string.Empty;
+        public string LastGateBannerTitle => _gateBannerTitleText != null ? _gateBannerTitleText.text : string.Empty;
+        public string LastGateBannerDetail => _gateBannerDetailText != null ? _gateBannerDetailText.text : string.Empty;
+        public Color LastGateBannerColor => _gateBannerBg != null ? _gateBannerBg.color : Color.clear;
+        public Color LastGateBannerAccentColor => _gateBannerAccent != null ? _gateBannerAccent.color : Color.clear;
+        public string LastReadyBadgeText => _readyBadgeText != null ? _readyBadgeText.text : string.Empty;
+        public Color LastReadyBadgeColor => _readyBadgeBg != null ? _readyBadgeBg.color : Color.clear;
+        public Color LastProgressFillColor => _progressFillImg != null ? _progressFillImg.color : Color.clear;
+        public Color LastStateDotColor => _stateDot != null ? _stateDot.color : Color.clear;
+        public Color LastAdviceAccentColor => _adviceAccentBar != null ? _adviceAccentBar.color : Color.clear;
+
+        public string GetTileStatusText(string cameraId)
+        {
+            CameraTileView tile = FindTile(cameraId);
+            return tile != null && tile.StatusText != null ? tile.StatusText.text : string.Empty;
+        }
+
+        public Color GetTileStatusColor(string cameraId)
+        {
+            CameraTileView tile = FindTile(cameraId);
+            return tile != null && tile.StatusBg != null ? tile.StatusBg.color : Color.clear;
+        }
+
+        public Color GetTilePercentColor(string cameraId)
+        {
+            CameraTileView tile = FindTile(cameraId);
+            return tile != null && tile.PercentText != null ? tile.PercentText.color : Color.clear;
+        }
+
+        public string GetTilePercentText(string cameraId)
+        {
+            CameraTileView tile = FindTile(cameraId);
+            return tile != null && tile.PercentText != null ? tile.PercentText.text : string.Empty;
+        }
+
+        public string GetTileFootnoteText(string cameraId)
+        {
+            CameraTileView tile = FindTile(cameraId);
+            return tile != null && tile.FootnoteText != null ? tile.FootnoteText.text : string.Empty;
+        }
+
+        public CalibrationHeatmapGraphic GetTileHeatmap(string cameraId)
+        {
+            CameraTileView tile = FindTile(cameraId);
+            return tile != null ? tile.Heatmap : null;
+        }
+
+        private CameraTileView FindTile(string cameraId)
+        {
+            if (string.IsNullOrEmpty(cameraId))
+            {
+                return null;
+            }
+            for (int i = 0; i < _tiles.Length; i++)
+            {
+                if (_tiles[i] != null && string.Equals(_tiles[i].CameraId, cameraId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return _tiles[i];
+                }
+            }
+            return null;
+        }
 
         public static CalibrationQaOverviewPanel Create(
             Transform parent,
@@ -142,12 +224,12 @@ namespace XRoboToolkit.CalibrationQa
             float heightMeters = PanelHeightPx * CanvasScale;
 
             BoxCollider headerGrabCollider = root.AddComponent<BoxCollider>();
-            headerGrabCollider.size = new Vector3(widthMeters * 0.72f, 56f * CanvasScale, 0.03f);
-            headerGrabCollider.center = new Vector3(-widthMeters * 0.14f, (heightMeters - 56f * CanvasScale) * 0.5f, -0.01f);
+            headerGrabCollider.size = new Vector3(widthMeters * 0.72f, 54f * CanvasScale, 0.03f);
+            headerGrabCollider.center = new Vector3(-widthMeters * 0.14f, (heightMeters - 54f * CanvasScale) * 0.5f, -0.01f);
 
             BoxCollider handleGrabCollider = root.AddComponent<BoxCollider>();
-            handleGrabCollider.size = new Vector3(200f * CanvasScale, 36f * CanvasScale, 0.03f);
-            handleGrabCollider.center = new Vector3(0f, -(heightMeters * 0.5f + 24f * CanvasScale), -0.01f);
+            handleGrabCollider.size = new Vector3(200f * CanvasScale, GrabHandleColliderHeightPx * CanvasScale, 0.03f);
+            handleGrabCollider.center = new Vector3(0f, -(heightMeters * 0.5f + GrabHandleOffsetBelowCardPx * CanvasScale), -0.01f);
 
             XRGrabInteractable grab = root.AddComponent<XRGrabInteractable>();
             grab.interactionLayers = InteractionLayerMask.GetMask("Default");
@@ -222,6 +304,11 @@ namespace XRoboToolkit.CalibrationQa
                 return;
             }
 
+            bool allReady = summary.IsAllReady;
+            bool isSucceeded = string.Equals(summary.State, "succeeded", StringComparison.OrdinalIgnoreCase);
+            bool isFailedOrAborted = string.Equals(summary.State, "failed", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(summary.State, "aborted", StringComparison.OrdinalIgnoreCase);
+
             // State / Stage pill
             string stateUpper = string.IsNullOrEmpty(summary.State) ? "IDLE" : summary.State.ToUpperInvariant();
             string stageUpper = string.IsNullOrEmpty(summary.Stage) ? "IDLE" : summary.Stage.ToUpperInvariant();
@@ -230,9 +317,44 @@ namespace XRoboToolkit.CalibrationQa
                 _statePillText.text = $"{stageUpper} | {stateUpper}";
             }
 
-            Color stateColor = ResolveStateColor(summary);
+            Color stateColor = ResolveTopGateColor(summary);
             if (_stateDot != null) _stateDot.color = stateColor;
             if (_statePillBg != null) _statePillBg.color = SpatialUiStyle.WithAlpha(stateColor, 0.24f);
+
+            // Prominent Top Hard-Gate Banner (unmistakable warning when unready, green ONLY when all_ready==true)
+            string headlineZh = CalibrationQaCopyFormatter.FormatGateHeadlineZh(summary);
+            string headlineEn = CalibrationQaCopyFormatter.FormatGateHeadlineEn(summary);
+            string detailZh = CalibrationQaCopyFormatter.FormatGateDetailZh(summary);
+            string detailEn = CalibrationQaCopyFormatter.FormatGateDetailEn(summary);
+
+            if (_gateBannerTitleText != null)
+            {
+                _gateBannerTitleText.text = CalibrationQaFontHelper.SelectSafeText(
+                    _font,
+                    _fontSupportsCjk,
+                    headlineZh,
+                    headlineEn,
+                    headlineEn);
+            }
+            if (_gateBannerDetailText != null)
+            {
+                _gateBannerDetailText.text = CalibrationQaFontHelper.SelectSafeText(
+                    _font,
+                    _fontSupportsCjk,
+                    detailZh,
+                    detailEn,
+                    detailEn);
+            }
+            if (_gateBannerBg != null)
+            {
+                _gateBannerBg.color = isFailedOrAborted
+                    ? GateFailedBannerBg
+                    : ((allReady || isSucceeded) ? GateReadyBannerBg : GateWarningBannerBg);
+            }
+            if (_gateBannerAccent != null)
+            {
+                _gateBannerAccent.color = stateColor;
+            }
 
             // 2x2 Camera heatmap tiles
             for (int i = 0; i < _tiles.Length; i++)
@@ -243,11 +365,13 @@ namespace XRoboToolkit.CalibrationQa
             }
 
             // Multi-task metrics
+            QaTargetCoverage stereoTarget = summary.FindTargetById("stereo:head");
+            bool stereoReady = summary.StereoOverlap.Ready && (stereoTarget == null || stereoTarget.IsReady);
             RenderMetricChip(
                 _stereoChip,
                 "STEREO",
                 $"{summary.StereoOverlap.ValidPairs}/{summary.StereoOverlap.TargetPairs}",
-                summary.StereoOverlap.Ready);
+                stereoReady);
             RenderMetricChip(
                 _handeyeLeftChip,
                 "HE-L",
@@ -268,53 +392,60 @@ namespace XRoboToolkit.CalibrationQa
             if (pairTarget != null)
             {
                 int pct = Mathf.RoundToInt(Mathf.Clamp01(pairTarget.CoverageRatio > 0f ? pairTarget.CoverageRatio : pairTarget.Progress) * 100f);
-                RenderMetricChip(_pairChip, "HE-PAIR", $"{pct}%", pairTarget.Ready);
+                RenderMetricChip(_pairChip, "HE-PAIR", $"{pct}%", pairTarget.IsReady);
             }
             else
             {
-                RenderMetricChip(_pairChip, "SEG/PEND", $"{summary.KeptSegmentsCount}/{summary.PendingTasks}", summary.ReadyToFinalize);
+                RenderMetricChip(_pairChip, "SEG/PEND", $"{summary.KeptSegmentsCount}/{summary.PendingTasks}", allReady);
             }
 
-            // Overall progress bar + ready badge
+            // Overall progress bar + ready badge (NEVER green when unready)
             float progress = Mathf.Clamp01(summary.OverallProgress);
             if (_progressFillRect != null)
             {
                 _progressFillRect.anchorMax = new Vector2(progress, 1f);
             }
+            if (_progressFillImg != null)
+            {
+                _progressFillImg.color = stateColor;
+            }
             if (_progressLabelText != null)
             {
                 int pct = Mathf.RoundToInt(progress * 100f);
-                _progressLabelText.text = $"PROGRESS {pct}%  |  SEG {summary.KeptSegmentsCount}  |  PEND {summary.PendingTasks}";
+                int camCount = summary.Cameras != null ? summary.Cameras.Count : 0;
+                _progressLabelText.text = $"PROGRESS {pct}%  |  CAM {summary.ReadyCameraCount}/{camCount}  |  SEG {summary.KeptSegmentsCount}";
             }
             if (_readyBadgeBg != null && _readyBadgeText != null)
             {
-                if (summary.ReadyToFinalize)
+                if (isFailedOrAborted)
                 {
-                    _readyBadgeBg.color = SpatialUiStyle.ButtonSuccessColor;
-                    _readyBadgeText.text = "READY TO FINALIZE";
+                    _readyBadgeBg.color = SpatialUiStyle.ButtonDangerColor;
+                    _readyBadgeText.text = CalibrationQaFontHelper.SelectSafeText(
+                        _font, _fontSupportsCjk, headlineZh, stateUpper, stateUpper);
                 }
-                else if (summary.IsTerminalState)
+                else if (allReady || isSucceeded)
                 {
-                    _readyBadgeBg.color = ResolveStateColor(summary);
-                    _readyBadgeText.text = stateUpper;
+                    _readyBadgeBg.color = GateReadyBadgeBg;
+                    _readyBadgeText.text = CalibrationQaFontHelper.SelectSafeText(
+                        _font, _fontSupportsCjk, CalibrationQaCopyFormatter.AllReadyHeadlineZh, CalibrationQaCopyFormatter.AllReadyHeadlineEn, "ALL READY");
                 }
                 else
                 {
-                    _readyBadgeBg.color = SpatialUiStyle.ButtonNeutralColor;
-                    _readyBadgeText.text = "COLLECTING";
+                    _readyBadgeBg.color = GateWarningBadgeBg;
+                    _readyBadgeText.text = CalibrationQaFontHelper.SelectSafeText(
+                        _font, _fontSupportsCjk, CalibrationQaCopyFormatter.NotReadyHeadlineZh, "NOT READY - DO NOT STOP", "NOT READY - DO NOT STOP");
                 }
             }
 
-            // Font-safe advice banner (guaranteed zero tofu/squares)
-            string defaultAscii = summary.ReadyToFinalize
-                ? "Coverage ready. Finalize calibration on robot."
-                : $"Calibration {stateUpper} ({stageUpper}) - move board across missing cells.";
+            // Plain operator-friendly advice banner (zero internal keys, zero tofu/squares)
+            string adviceZh = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(summary);
+            string adviceEn = CalibrationQaCopyFormatter.FormatSummaryAdviceEn(summary);
             string safeAdvice = CalibrationQaFontHelper.SelectSafeText(
                 _font,
                 _fontSupportsCjk,
-                summary.SummaryAdviceZh,
-                summary.SummaryAdviceEn,
-                defaultAscii);
+                adviceZh,
+                adviceEn,
+                adviceEn);
             if (_adviceText != null)
             {
                 _adviceText.text = safeAdvice;
@@ -334,46 +465,49 @@ namespace XRoboToolkit.CalibrationQa
             if (cam == null)
             {
                 tile.TitleText.text = tile.DefaultLabelEn;
+                tile.TitleText.color = SpatialUiStyle.StatusPlayingTextColor;
                 tile.PercentText.text = "--%";
-                tile.StatusText.text = "WAIT";
+                tile.PercentText.color = GateWarningAmberColor;
+                tile.StatusText.text = CalibrationQaFontHelper.SelectSafeText(_font, _fontSupportsCjk, "等待中", "WAIT", "WAIT");
                 tile.StatusBg.color = SpatialUiStyle.ButtonNeutralColor;
+                tile.StatusText.color = SpatialUiStyle.StatusWaitingTextColor;
                 tile.Heatmap.ClearAndHide();
-                tile.FootnoteText.text = "No camera data";
+                tile.FootnoteText.text = CalibrationQaFontHelper.SelectSafeText(_font, _fontSupportsCjk, "等待相机数据", "No camera data", "No camera data");
                 return;
             }
 
-            tile.TitleText.text = CalibrationQaFontHelper.SelectSafeText(
+            bool ready = cam.IsReady;
+            Color statusColor = ResolveCameraGateColor(cam);
+
+            string titleZh = CalibrationQaCopyFormatter.FriendlyCameraNameZh(cam.CameraId, cam.LabelZh);
+            string titleEn = CalibrationQaCopyFormatter.FriendlyCameraNameEn(cam.CameraId, cam.LabelEn, tile.DefaultLabelEn);
+            tile.TitleText.text = CalibrationQaFontHelper.SelectSafeText(_font, _fontSupportsCjk, titleZh, titleEn, tile.DefaultLabelEn);
+            tile.TitleText.color = ready ? Color.Lerp(GateReadyColor, Color.white, 0.35f) : SpatialUiStyle.StatusPlayingTextColor;
+
+            int curPct = Mathf.RoundToInt(Mathf.Clamp01(cam.CoverageRatio) * 100f);
+            int reqPct = Mathf.RoundToInt(Mathf.Clamp01(cam.ReadyCoverage) * 100f);
+            tile.PercentText.text = CalibrationQaFontHelper.SelectSafeText(
                 _font,
                 _fontSupportsCjk,
-                cam.LabelZh,
-                cam.LabelEn,
-                tile.DefaultLabelEn);
+                $"{curPct}%/≥{reqPct}%",
+                $"{curPct}%/>={reqPct}%",
+                $"{curPct}%/>={reqPct}%");
+            tile.PercentText.color = ready ? Color.Lerp(GateReadyColor, Color.white, 0.45f) : Color.Lerp(statusColor, Color.white, 0.25f);
 
-            int pct = Mathf.RoundToInt(Mathf.Clamp01(cam.CoverageRatio) * 100f);
-            tile.PercentText.text = $"{pct}%";
-
-            bool ready = cam.IsReady;
-            Color statusColor = ready
-                ? SpatialUiStyle.StatusPlayingDotColor
-                : (cam.CoverageRatio >= cam.ReadyThreshold * 0.5f
-                    ? SpatialUiStyle.BorderHoverColor
-                    : SpatialUiStyle.BorderLockedColor);
-            tile.StatusBg.color = SpatialUiStyle.WithAlpha(statusColor, 0.25f);
-            tile.StatusText.color = Color.Lerp(statusColor, Color.white, 0.35f);
-            tile.StatusText.text = string.IsNullOrEmpty(cam.Status)
-                ? (ready ? "READY" : "LOW")
-                : CalibrationQaFontHelper.SanitizeToAscii(cam.Status.ToUpperInvariant());
+            tile.StatusBg.color = SpatialUiStyle.WithAlpha(statusColor, ready ? 0.30f : 0.34f);
+            tile.StatusText.color = Color.Lerp(statusColor, Color.white, 0.40f);
+            tile.StatusText.text = ready
+                ? CalibrationQaFontHelper.SelectSafeText(_font, _fontSupportsCjk, "已达标", "READY", "READY")
+                : CalibrationQaFontHelper.SelectSafeText(_font, _fontSupportsCjk, "未达标", "NOT READY", "NOT READY");
 
             tile.Heatmap.ApplySingleCameraTile(seq, sessionId, cam);
 
-            int totalCells = Mathf.Max(1, cam.Rows * cam.Cols);
-            string fallbackFoot = $"{cam.CoveredCellCount}/{totalCells} cells";
-            tile.FootnoteText.text = CalibrationQaFontHelper.SelectSafeText(
-                _font,
-                _fontSupportsCjk,
-                cam.AdviceZh,
-                cam.AdviceEn,
-                fallbackFoot);
+            string footZh = CalibrationQaCopyFormatter.FormatTileFootnoteZh(cam);
+            string footEn = CalibrationQaCopyFormatter.FormatTileFootnoteEn(cam);
+            tile.FootnoteText.text = CalibrationQaFontHelper.SelectSafeText(_font, _fontSupportsCjk, footZh, footEn, footEn);
+            tile.FootnoteText.color = ready
+                ? Color.Lerp(GateReadyColor, Color.white, 0.50f)
+                : Color.Lerp(statusColor, Color.white, 0.40f);
         }
 
         private static void RenderMetricChip(MetricChipView chip, string label, string value, bool ready)
@@ -385,34 +519,57 @@ namespace XRoboToolkit.CalibrationQa
             chip.LabelText.text = label;
             chip.ValueText.text = value;
             chip.Background.color = ready
-                ? SpatialUiStyle.WithAlpha(SpatialUiStyle.StatusPlayingDotColor, 0.24f)
-                : new Color(0.14f, 0.17f, 0.24f, 0.90f);
+                ? SpatialUiStyle.WithAlpha(GateReadyColor, 0.24f)
+                : SpatialUiStyle.WithAlpha(GateWarningAmberColor, 0.14f);
             chip.ValueText.color = ready
-                ? Color.Lerp(SpatialUiStyle.StatusPlayingDotColor, Color.white, 0.35f)
-                : SpatialUiStyle.StatusPlayingTextColor;
+                ? Color.Lerp(GateReadyColor, Color.white, 0.35f)
+                : Color.Lerp(GateWarningAmberColor, Color.white, 0.45f);
         }
 
-        private static Color ResolveStateColor(CalibrationQaSummary summary)
+        /// <summary>
+        /// Resolves top-level color strictly under the unified hard gate:
+        ///   - Green ONLY when summary.IsAllReady == true (or terminal succeeded)
+        ///   - Red on terminal failed/aborted
+        ///   - Amber / Orange-Red warning whenever unready (NEVER green)
+        /// </summary>
+        public static Color ResolveTopGateColor(CalibrationQaSummary summary)
         {
             if (summary == null)
             {
-                return SpatialUiStyle.StatusWaitingDotColor;
-            }
-            if (string.Equals(summary.State, "succeeded", StringComparison.OrdinalIgnoreCase) || summary.ReadyToFinalize)
-            {
-                return SpatialUiStyle.StatusPlayingDotColor;
+                return GateWarningAmberColor;
             }
             if (string.Equals(summary.State, "failed", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(summary.State, "aborted", StringComparison.OrdinalIgnoreCase))
             {
-                return SpatialUiStyle.StatusNoSignalDotColor;
+                return GateFailedColor;
             }
-            if (string.Equals(summary.State, "solving", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(summary.State, "verifying", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(summary.State, "succeeded", StringComparison.OrdinalIgnoreCase) || summary.IsAllReady)
             {
-                return SpatialUiStyle.BorderLockedColor;
+                return GateReadyColor;
             }
-            return SpatialUiStyle.BorderHoverColor;
+            return summary.HasAnyUnreadyCamera ? GateWarningOrangeRedColor : GateWarningAmberColor;
+        }
+
+        /// <summary>
+        /// Resolves per-camera gate color strictly under the unified hard gate:
+        ///   - Green ONLY when cam.IsReady == true (status=="ready" && coverage>=ready_coverage && corners_ok)
+        ///   - Orange-red when corners are missing or coverage is far below target; amber otherwise (NEVER green)
+        /// </summary>
+        public static Color ResolveCameraGateColor(QaCameraCoverage cam)
+        {
+            if (cam == null)
+            {
+                return GateWarningAmberColor;
+            }
+            if (cam.IsReady)
+            {
+                return GateReadyColor;
+            }
+            if (!cam.CornersOk || cam.CoverageRatio < cam.ReadyCoverage * 0.75f)
+            {
+                return GateWarningOrangeRedColor;
+            }
+            return GateWarningAmberColor;
         }
 
         private void BuildUi(XRGrabInteractable grab)
@@ -467,14 +624,14 @@ namespace XRoboToolkit.CalibrationQa
             borderImg.color = SpatialUiStyle.BorderIdleColor;
             borderImg.raycastTarget = false;
 
-            // Header bar (top 56px)
+            // Header bar (top 54px)
             GameObject headerObj = CreateUiObject("Header", frameObj.transform);
             RectTransform headerRect = headerObj.GetComponent<RectTransform>();
             headerRect.anchorMin = new Vector2(0f, 1f);
             headerRect.anchorMax = new Vector2(1f, 1f);
             headerRect.pivot = new Vector2(0.5f, 1f);
             headerRect.anchoredPosition = Vector2.zero;
-            headerRect.sizeDelta = new Vector2(0f, 56f);
+            headerRect.sizeDelta = new Vector2(0f, 54f);
             Image headerBg = headerObj.AddComponent<Image>();
             headerBg.sprite = roundedSprite;
             headerBg.type = Image.Type.Sliced;
@@ -491,16 +648,16 @@ namespace XRoboToolkit.CalibrationQa
             dotRect.sizeDelta = new Vector2(11f, 11f);
             _stateDot = dotObj.AddComponent<Image>();
             _stateDot.sprite = circleSprite;
-            _stateDot.color = SpatialUiStyle.BorderHoverColor;
+            _stateDot.color = GateWarningAmberColor;
             _stateDot.raycastTarget = false;
 
-            Text titleTxt = CreateText("Title", headerObj.transform, _font, 18, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft);
+            Text titleTxt = CreateText("Title", headerObj.transform, _font, 17, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft);
             RectTransform titleRect = titleTxt.rectTransform;
             titleRect.anchorMin = new Vector2(0f, 0.5f);
             titleRect.anchorMax = new Vector2(0f, 0.5f);
             titleRect.pivot = new Vector2(0f, 0.5f);
             titleRect.anchoredPosition = new Vector2(32f, 8f);
-            titleRect.sizeDelta = new Vector2(150f, 24f);
+            titleRect.sizeDelta = new Vector2(150f, 22f);
             titleTxt.text = "CALIB LIVE QA";
 
             _endpointSubtitleText = CreateText("EndpointSubtitle", headerObj.transform, _font, 12, FontStyle.Normal, SpatialUiStyle.StatusWaitingTextColor, TextAnchor.MiddleLeft);
@@ -508,7 +665,7 @@ namespace XRoboToolkit.CalibrationQa
             subRect.anchorMin = new Vector2(0f, 0.5f);
             subRect.anchorMax = new Vector2(0f, 0.5f);
             subRect.pivot = new Vector2(0f, 0.5f);
-            subRect.anchoredPosition = new Vector2(32f, -13f);
+            subRect.anchoredPosition = new Vector2(32f, -12f);
             subRect.sizeDelta = new Vector2(280f, 18f);
             _endpointSubtitleText.text = "Host: none";
 
@@ -519,11 +676,11 @@ namespace XRoboToolkit.CalibrationQa
             pillRect.anchorMax = new Vector2(0.5f, 0.5f);
             pillRect.pivot = new Vector2(0.5f, 0.5f);
             pillRect.anchoredPosition = new Vector2(34f, 4f);
-            pillRect.sizeDelta = new Vector2(198f, 30f);
+            pillRect.sizeDelta = new Vector2(198f, 28f);
             _statePillBg = pillObj.AddComponent<Image>();
             _statePillBg.sprite = pillSprite;
             _statePillBg.type = Image.Type.Sliced;
-            _statePillBg.color = SpatialUiStyle.WithAlpha(SpatialUiStyle.BorderHoverColor, 0.22f);
+            _statePillBg.color = SpatialUiStyle.WithAlpha(GateWarningAmberColor, 0.22f);
             _statePillBg.raycastTarget = false;
 
             _statePillText = CreateText("StatePillLabel", pillObj.transform, _font, 13, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
@@ -535,10 +692,58 @@ namespace XRoboToolkit.CalibrationQa
             CreateButton("HideBtn", headerObj.transform, _font, roundedSprite, "Hide",
                 new Vector2(-12f, 0f), new Vector2(66f, 34f), SpatialUiStyle.ButtonDangerColor, () => _onHideRequested?.Invoke());
 
-            // 2x2 Camera Heatmap Grid (y = -66 to -352 from top)
-            float gridTop = -66f;
+            // Prominent Top Hard-Gate Banner (y = -60 to -112, height 52px)
+            GameObject gateBannerObj = CreateUiObject("HardGateBanner", frameObj.transform);
+            RectTransform gateBannerRect = gateBannerObj.GetComponent<RectTransform>();
+            gateBannerRect.anchorMin = new Vector2(0f, 1f);
+            gateBannerRect.anchorMax = new Vector2(1f, 1f);
+            gateBannerRect.pivot = new Vector2(0.5f, 1f);
+            gateBannerRect.anchoredPosition = new Vector2(0f, -60f);
+            gateBannerRect.sizeDelta = new Vector2(-28f, 52f);
+            _gateBannerBg = gateBannerObj.AddComponent<Image>();
+            _gateBannerBg.sprite = roundedSprite;
+            _gateBannerBg.type = Image.Type.Sliced;
+            _gateBannerBg.color = GateWarningBannerBg;
+            _gateBannerBg.raycastTarget = false;
+
+            GameObject gateAccentObj = CreateUiObject("HardGateAccent", gateBannerObj.transform);
+            RectTransform gateAccentRect = gateAccentObj.GetComponent<RectTransform>();
+            gateAccentRect.anchorMin = new Vector2(0f, 0f);
+            gateAccentRect.anchorMax = new Vector2(0f, 1f);
+            gateAccentRect.pivot = new Vector2(0f, 0.5f);
+            gateAccentRect.anchoredPosition = new Vector2(5f, 0f);
+            gateAccentRect.sizeDelta = new Vector2(6f, -10f);
+            _gateBannerAccent = gateAccentObj.AddComponent<Image>();
+            _gateBannerAccent.color = GateWarningOrangeRedColor;
+            _gateBannerAccent.raycastTarget = false;
+
+            _gateBannerTitleText = CreateText("HardGateTitle", gateBannerObj.transform, _font, 17, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft);
+            RectTransform gtRect = _gateBannerTitleText.rectTransform;
+            gtRect.anchorMin = new Vector2(0f, 0.5f);
+            gtRect.anchorMax = new Vector2(1f, 1f);
+            gtRect.offsetMin = new Vector2(18f, 0f);
+            gtRect.offsetMax = new Vector2(-12f, -2f);
+            _gateBannerTitleText.resizeTextForBestFit = true;
+            _gateBannerTitleText.resizeTextMinSize = 12;
+            _gateBannerTitleText.resizeTextMaxSize = 17;
+            _gateBannerTitleText.text = CalibrationQaFontHelper.SelectSafeText(
+                _font, _fontSupportsCjk, CalibrationQaCopyFormatter.NotReadyHeadlineZh, CalibrationQaCopyFormatter.NotReadyHeadlineEn, CalibrationQaCopyFormatter.NotReadyHeadlineEn);
+
+            _gateBannerDetailText = CreateText("HardGateDetail", gateBannerObj.transform, _font, 13, FontStyle.Normal, new Color(1f, 0.92f, 0.80f, 0.98f), TextAnchor.MiddleLeft);
+            RectTransform gdRect = _gateBannerDetailText.rectTransform;
+            gdRect.anchorMin = new Vector2(0f, 0f);
+            gdRect.anchorMax = new Vector2(1f, 0.52f);
+            gdRect.offsetMin = new Vector2(18f, 2f);
+            gdRect.offsetMax = new Vector2(-12f, 0f);
+            _gateBannerDetailText.resizeTextForBestFit = true;
+            _gateBannerDetailText.resizeTextMinSize = 10;
+            _gateBannerDetailText.resizeTextMaxSize = 13;
+            _gateBannerDetailText.text = "Waiting for calibration telemetry...";
+
+            // 2x2 Camera Heatmap Grid (y = -120 to -402)
+            float gridTop = -120f;
             float tileW = 300f;
-            float tileH = 140f;
+            float tileH = 136f;
             float gapX = 12f;
             float gapY = 10f;
             float leftMargin = 14f;
@@ -553,17 +758,16 @@ namespace XRoboToolkit.CalibrationQa
                     frameObj.transform,
                     CanonicalCameraIds[i],
                     CanonicalCameraLabels[i],
-                    CanonicalCameraAccents[i],
                     new Vector2(x, y),
                     new Vector2(tileW, tileH),
                     roundedSprite,
                     pillSprite);
             }
 
-            // Multi-task progress strip (y = -362, height 54)
-            float stripTop = -364f;
+            // Multi-task progress strip (y = -410, height 50)
+            float stripTop = -410f;
             float chipW = 116f;
-            float chipH = 52f;
+            float chipH = 50f;
             float chipGap = 8f;
             _stereoChip = CreateMetricChip(frameObj.transform, "StereoChip", new Vector2(14f + 0 * (chipW + chipGap), stripTop), new Vector2(chipW, chipH), roundedSprite, "STEREO", "0/0");
             _handeyeLeftChip = CreateMetricChip(frameObj.transform, "HeLeftChip", new Vector2(14f + 1 * (chipW + chipGap), stripTop), new Vector2(chipW, chipH), roundedSprite, "HE-L", "0/0");
@@ -571,19 +775,19 @@ namespace XRoboToolkit.CalibrationQa
             _fkChip = CreateMetricChip(frameObj.transform, "FkChip", new Vector2(14f + 3 * (chipW + chipGap), stripTop), new Vector2(chipW, chipH), roundedSprite, "FK", "0/0");
             _pairChip = CreateMetricChip(frameObj.transform, "PairChip", new Vector2(14f + 4 * (chipW + chipGap), stripTop), new Vector2(chipW, chipH), roundedSprite, "HE-PAIR", "--");
 
-            // Overall progress bar + ready badge (y = -426, height 44)
+            // Overall progress bar + ready badge (y = -468, height 44)
             GameObject progressSection = CreateUiObject("ProgressSection", frameObj.transform);
             RectTransform progSecRect = progressSection.GetComponent<RectTransform>();
             progSecRect.anchorMin = new Vector2(0f, 1f);
             progSecRect.anchorMax = new Vector2(1f, 1f);
             progSecRect.pivot = new Vector2(0.5f, 1f);
-            progSecRect.anchoredPosition = new Vector2(0f, -424f);
+            progSecRect.anchoredPosition = new Vector2(0f, -468f);
             progSecRect.sizeDelta = new Vector2(-28f, 44f);
 
-            _progressLabelText = CreateText("ProgressLabel", progressSection.transform, _font, 14, FontStyle.Bold, SpatialUiStyle.StatusPlayingTextColor, TextAnchor.MiddleLeft);
+            _progressLabelText = CreateText("ProgressLabel", progressSection.transform, _font, 13, FontStyle.Bold, SpatialUiStyle.StatusPlayingTextColor, TextAnchor.MiddleLeft);
             RectTransform progLblRect = _progressLabelText.rectTransform;
             progLblRect.anchorMin = new Vector2(0f, 1f);
-            progLblRect.anchorMax = new Vector2(0.68f, 1f);
+            progLblRect.anchorMax = new Vector2(0.62f, 1f);
             progLblRect.pivot = new Vector2(0f, 1f);
             progLblRect.anchoredPosition = Vector2.zero;
             progLblRect.sizeDelta = new Vector2(0f, 22f);
@@ -595,15 +799,18 @@ namespace XRoboToolkit.CalibrationQa
             readyRect.anchorMax = new Vector2(1f, 1f);
             readyRect.pivot = new Vector2(1f, 1f);
             readyRect.anchoredPosition = Vector2.zero;
-            readyRect.sizeDelta = new Vector2(180f, 24f);
+            readyRect.sizeDelta = new Vector2(224f, 24f);
             _readyBadgeBg = readyObj.AddComponent<Image>();
             _readyBadgeBg.sprite = pillSprite;
             _readyBadgeBg.type = Image.Type.Sliced;
-            _readyBadgeBg.color = SpatialUiStyle.ButtonNeutralColor;
+            _readyBadgeBg.color = GateWarningBadgeBg;
             _readyBadgeBg.raycastTarget = false;
             _readyBadgeText = CreateText("ReadyBadgeText", readyObj.transform, _font, 12, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
             StretchFill(_readyBadgeText.rectTransform);
-            _readyBadgeText.text = "COLLECTING";
+            _readyBadgeText.resizeTextForBestFit = true;
+            _readyBadgeText.resizeTextMinSize = 10;
+            _readyBadgeText.resizeTextMaxSize = 12;
+            _readyBadgeText.text = "NOT READY - DO NOT STOP";
 
             GameObject trackObj = CreateUiObject("ProgressTrack", progressSection.transform);
             RectTransform trackRect = trackObj.GetComponent<RectTransform>();
@@ -622,18 +829,18 @@ namespace XRoboToolkit.CalibrationQa
             _progressFillRect.anchorMax = new Vector2(0f, 1f);
             _progressFillRect.offsetMin = Vector2.zero;
             _progressFillRect.offsetMax = Vector2.zero;
-            Image fillImg = fillObj.AddComponent<Image>();
-            fillImg.color = SpatialUiStyle.HeadCameraColor;
-            fillImg.raycastTarget = false;
+            _progressFillImg = fillObj.AddComponent<Image>();
+            _progressFillImg.color = GateWarningAmberColor;
+            _progressFillImg.raycastTarget = false;
 
-            // Advice Banner (bottom 76px)
+            // Advice Banner (bottom 82px)
             GameObject adviceBox = CreateUiObject("AdviceBanner", frameObj.transform);
             RectTransform adviceBoxRect = adviceBox.GetComponent<RectTransform>();
             adviceBoxRect.anchorMin = new Vector2(0f, 0f);
             adviceBoxRect.anchorMax = new Vector2(1f, 0f);
             adviceBoxRect.pivot = new Vector2(0.5f, 0f);
-            adviceBoxRect.anchoredPosition = new Vector2(0f, 14f);
-            adviceBoxRect.sizeDelta = new Vector2(-28f, 76f);
+            adviceBoxRect.anchoredPosition = new Vector2(0f, 12f);
+            adviceBoxRect.sizeDelta = new Vector2(-28f, 82f);
             Image adviceBg = adviceBox.AddComponent<Image>();
             adviceBg.sprite = roundedSprite;
             adviceBg.type = Image.Type.Sliced;
@@ -648,10 +855,10 @@ namespace XRoboToolkit.CalibrationQa
             accentBarRect.anchoredPosition = new Vector2(6f, 0f);
             accentBarRect.sizeDelta = new Vector2(5f, -16f);
             _adviceAccentBar = accentBarObj.AddComponent<Image>();
-            _adviceAccentBar.color = SpatialUiStyle.BorderHoverColor;
+            _adviceAccentBar.color = GateWarningAmberColor;
             _adviceAccentBar.raycastTarget = false;
 
-            _adviceText = CreateText("AdviceText", adviceBox.transform, _font, 16, FontStyle.Normal, SpatialUiStyle.StatusPlayingTextColor, TextAnchor.MiddleLeft);
+            _adviceText = CreateText("AdviceText", adviceBox.transform, _font, 15, FontStyle.Normal, SpatialUiStyle.StatusPlayingTextColor, TextAnchor.MiddleLeft);
             RectTransform advTxtRect = _adviceText.rectTransform;
             advTxtRect.anchorMin = Vector2.zero;
             advTxtRect.anchorMax = Vector2.one;
@@ -660,11 +867,11 @@ namespace XRoboToolkit.CalibrationQa
             _adviceText.horizontalOverflow = HorizontalWrapMode.Wrap;
             _adviceText.verticalOverflow = VerticalWrapMode.Truncate;
             _adviceText.resizeTextForBestFit = true;
-            _adviceText.resizeTextMinSize = 12;
-            _adviceText.resizeTextMaxSize = 17;
+            _adviceText.resizeTextMinSize = 11;
+            _adviceText.resizeTextMaxSize = 16;
             _adviceText.text = "Waiting for calibration QA telemetry...";
 
-            // Collapsible Host Override bar (sits over top of grid only when [Host] is clicked)
+            // Collapsible Host Override bar (sits over top of banner/grid only when [Host] is clicked)
             BuildHostEditorRow(frameObj.transform, roundedSprite);
 
             // Bottom grab handle pill below card
@@ -673,7 +880,7 @@ namespace XRoboToolkit.CalibrationQa
             handleBarRect.anchorMin = new Vector2(0.5f, 0f);
             handleBarRect.anchorMax = new Vector2(0.5f, 0f);
             handleBarRect.pivot = new Vector2(0.5f, 0.5f);
-            handleBarRect.anchoredPosition = new Vector2(0f, -24f);
+            handleBarRect.anchoredPosition = new Vector2(0f, -GrabHandleOffsetBelowCardPx);
             handleBarRect.sizeDelta = new Vector2(200f, 32f);
             Image handleHit = handleBarObj.AddComponent<Image>();
             handleHit.color = new Color(0f, 0f, 0f, 0.001f);
@@ -700,7 +907,7 @@ namespace XRoboToolkit.CalibrationQa
             rowRect.anchorMin = new Vector2(0f, 1f);
             rowRect.anchorMax = new Vector2(1f, 1f);
             rowRect.pivot = new Vector2(0.5f, 1f);
-            rowRect.anchoredPosition = new Vector2(0f, -58f);
+            rowRect.anchoredPosition = new Vector2(0f, -56f);
             rowRect.sizeDelta = new Vector2(-20f, 54f);
             Image rowBg = _hostEditorRow.AddComponent<Image>();
             rowBg.sprite = roundedSprite;
@@ -763,7 +970,6 @@ namespace XRoboToolkit.CalibrationQa
             Transform parent,
             string cameraId,
             string labelEn,
-            Color accentColor,
             Vector2 topLeftPos,
             Vector2 size,
             Sprite roundedSprite,
@@ -782,23 +988,23 @@ namespace XRoboToolkit.CalibrationQa
             tileBg.color = new Color(0.10f, 0.13f, 0.19f, 0.94f);
             tileBg.raycastTarget = false;
 
-            Text titleTxt = CreateText("Title", tileObj.transform, _font, 14, FontStyle.Bold, Color.Lerp(accentColor, Color.white, 0.35f), TextAnchor.MiddleLeft);
+            Text titleTxt = CreateText("Title", tileObj.transform, _font, 13, FontStyle.Bold, SpatialUiStyle.StatusPlayingTextColor, TextAnchor.MiddleLeft);
             RectTransform titleRect = titleTxt.rectTransform;
             titleRect.anchorMin = new Vector2(0f, 1f);
-            titleRect.anchorMax = new Vector2(0.55f, 1f);
+            titleRect.anchorMax = new Vector2(0.42f, 1f);
             titleRect.pivot = new Vector2(0f, 1f);
             titleRect.anchoredPosition = new Vector2(8f, -4f);
-            titleRect.sizeDelta = new Vector2(0f, 22f);
+            titleRect.sizeDelta = new Vector2(0f, 20f);
             titleTxt.text = labelEn;
 
-            Text pctTxt = CreateText("Percent", tileObj.transform, _font, 14, FontStyle.Bold, Color.white, TextAnchor.MiddleRight);
+            Text pctTxt = CreateText("Percent", tileObj.transform, _font, 12, FontStyle.Bold, GateWarningAmberColor, TextAnchor.MiddleRight);
             RectTransform pctRect = pctTxt.rectTransform;
-            pctRect.anchorMin = new Vector2(0.50f, 1f);
-            pctRect.anchorMax = new Vector2(0.76f, 1f);
+            pctRect.anchorMin = new Vector2(0.42f, 1f);
+            pctRect.anchorMax = new Vector2(0.73f, 1f);
             pctRect.pivot = new Vector2(1f, 1f);
             pctRect.anchoredPosition = new Vector2(-4f, -4f);
-            pctRect.sizeDelta = new Vector2(0f, 22f);
-            pctTxt.text = "0%";
+            pctRect.sizeDelta = new Vector2(0f, 20f);
+            pctTxt.text = "0%/>=64%";
 
             GameObject statusObj = CreateUiObject("StatusPill", tileObj.transform);
             RectTransform statusRect = statusObj.GetComponent<RectTransform>();
@@ -806,14 +1012,17 @@ namespace XRoboToolkit.CalibrationQa
             statusRect.anchorMax = new Vector2(1f, 1f);
             statusRect.pivot = new Vector2(1f, 1f);
             statusRect.anchoredPosition = new Vector2(-6f, -4f);
-            statusRect.sizeDelta = new Vector2(64f, 20f);
+            statusRect.sizeDelta = new Vector2(74f, 20f);
             Image statusBg = statusObj.AddComponent<Image>();
             statusBg.sprite = pillSprite;
             statusBg.type = Image.Type.Sliced;
-            statusBg.color = SpatialUiStyle.ButtonNeutralColor;
+            statusBg.color = SpatialUiStyle.WithAlpha(GateWarningAmberColor, 0.30f);
             statusBg.raycastTarget = false;
             Text statusTxt = CreateText("StatusLabel", statusObj.transform, _font, 11, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter);
             StretchFill(statusTxt.rectTransform);
+            statusTxt.resizeTextForBestFit = true;
+            statusTxt.resizeTextMinSize = 9;
+            statusTxt.resizeTextMaxSize = 11;
             statusTxt.text = "WAIT";
 
             // Heatmap backing box
@@ -822,7 +1031,7 @@ namespace XRoboToolkit.CalibrationQa
             mapBoxRect.anchorMin = new Vector2(0f, 0f);
             mapBoxRect.anchorMax = new Vector2(1f, 1f);
             mapBoxRect.offsetMin = new Vector2(8f, 24f);
-            mapBoxRect.offsetMax = new Vector2(-8f, -28f);
+            mapBoxRect.offsetMax = new Vector2(-8f, -26f);
             Image mapBg = mapBox.AddComponent<Image>();
             mapBg.color = SpatialUiStyle.VideoViewportBackgroundColor;
             mapBg.raycastTarget = false;
@@ -839,9 +1048,12 @@ namespace XRoboToolkit.CalibrationQa
             footRect.anchorMin = new Vector2(0f, 0f);
             footRect.anchorMax = new Vector2(1f, 0f);
             footRect.pivot = new Vector2(0.5f, 0f);
-            footRect.anchoredPosition = new Vector2(0f, 3f);
-            footRect.sizeDelta = new Vector2(-16f, 18f);
+            footRect.anchoredPosition = new Vector2(0f, 2f);
+            footRect.sizeDelta = new Vector2(-16f, 20f);
             footTxt.verticalOverflow = VerticalWrapMode.Truncate;
+            footTxt.resizeTextForBestFit = true;
+            footTxt.resizeTextMinSize = 9;
+            footTxt.resizeTextMaxSize = 11;
             footTxt.text = "Waiting...";
 
             return new CameraTileView

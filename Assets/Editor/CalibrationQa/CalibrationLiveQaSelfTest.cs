@@ -9,13 +9,16 @@ using XRoboToolkit.CalibrationQa;
 using Counter = UrdfOverlayTestUtil.Counter;
 
 /// <summary>
-/// Comprehensive EditMode self-test suite for calib_live_qa_v1 live calibration QA:
-///  - Frozen calib_live_qa_v1 JSON parsing (all top-level fields, 4 cameras, 9 targets, stereo/handeye/fk);
-///  - HTTP 304 online keep-alive, seq deduplication & out-of-order rejection;
-///  - Auto-visibility state machine (idle hidden -> active visible -> 6s terminal hold -> stale_after_ms clear -> QA OFF + new-session restore);
-///  - uv_rect + row_major_top_left + 180-deg heatmap coordinate mapping, vertex bounds & zero-rebuild dedup;
-///  - Endpoint IP priority resolution (excluding empty / 127.0.0.1 / localhost) + override & intent URL;
-///  - Font safety (zero tofu/missing glyphs on ASCII-only LegacyRuntime.ttf);
+/// Comprehensive EditMode self-test suite for unified hard-gate calib_live_qa_v1 live calibration QA:
+///  - Unified hard-gate JSON parsing: ready_coverage (priority over ready_threshold), corners_ok,
+///    missing_corners, all_ready (priority over ready_to_finalize), new defaults (fisheye 0.72 /
+///    pinhole 0.64 / stereo 0.52 &amp; 0.48, NEVER legacy 0.52), strict status=="ready" gating;
+///  - Hard-gate color &amp; copy invariants (zero green highlight when unready, mandatory warning headline,
+///    green ONLY on status=="ready" tile and all_ready==true top banner, zero leaked internal keys);
+///  - 3-cell corner cluster ((0,1,5)/(3,4,9)/(15,20,21)/(19,23,24)) highlighting &amp; uv_rect/rotation mapping;
+///  - HTTP 304 online keep-alive, seq deduplication &amp; out-of-order rejection;
+///  - Auto-visibility state machine &amp; endpoint IP priority resolution;
+///  - Font safety (CJK symbol adaptation + zero tofu/missing glyphs on ASCII-only LegacyRuntime.ttf);
 ///  - Floating window CalibrationHeatmap + CalibBar QaToggleBtn + 2x2 CalibrationQaOverviewPanel UI wiring.
 /// </summary>
 public static class CalibrationLiveQaSelfTest
@@ -26,13 +29,14 @@ public static class CalibrationLiveQaSelfTest
         try
         {
             int parse = RunContractParseTests();
+            int gate = RunHardGateAndFallbackTests();
             int sm = RunStateMachineTests();
             int geom = RunHeatmapGeometryAndMeshTests();
             int ep = RunEndpointResolutionTests();
-            int font = RunFontSafetyTests();
-            int ui = RunUiWiringTests();
-            int total = parse + sm + geom + ep + font + ui;
-            Debug.Log($"CALIB_LIVE_QA_SELF_TEST=PASS checks={total} (parse={parse}, sm={sm}, geom={geom}, endpoint={ep}, font={font}, ui={ui})");
+            int font = RunFontSafetyAndCopyTests();
+            int ui = RunUiWiringAndHardGateVisualTests();
+            int total = parse + gate + sm + geom + ep + font + ui;
+            Debug.Log($"CALIB_LIVE_QA_SELF_TEST=PASS checks={total} (parse={parse}, gate={gate}, sm={sm}, geom={geom}, endpoint={ep}, font={font}, ui={ui})");
         }
         catch (Exception ex)
         {
@@ -47,9 +51,11 @@ public static class CalibrationLiveQaSelfTest
         string sessionId = "sess-2026-001",
         long seq = 42,
         int staleAfterMs = 6000,
+        bool allReady = false,
         bool readyToFinalize = false)
     {
         string activeLit = active ? "true" : "false";
+        string allReadyLit = allReady ? "true" : "false";
         string readyLit = readyToFinalize ? "true" : "false";
         return $@"{{
   ""schema_version"": 1,
@@ -60,12 +66,13 @@ public static class CalibrationLiveQaSelfTest
   ""seq"": {seq},
   ""updated_at_ms"": 1766700000123,
   ""stale_after_ms"": {staleAfterMs},
+  ""all_ready"": {allReadyLit},
   ""ready_to_finalize"": {readyLit},
   ""kept_segments_count"": 14,
   ""pending_tasks"": 2,
   ""overall_progress"": 0.68,
-  ""summary_advice_zh"": ""请将标定板移至左腕右上角补采"",
-  ""summary_advice_en"": ""Move board to top-right of left wrist camera"",
+  ""summary_advice_zh"": ""请将标定板推向左腕左下和右下角补采"",
+  ""summary_advice_en"": ""Move board to bottom-left and bottom-right of Left Wrist"",
   ""stereo_overlap"": {{ ""valid_pairs"": 16, ""target_pairs"": 20, ""ready"": false }},
   ""handeye"": {{
     ""left"": {{ ""samples"": 10, ""target"": 12, ""ready"": false }},
@@ -75,6 +82,7 @@ public static class CalibrationLiveQaSelfTest
   ""cameras"": [
     {{
       ""camera_id"": ""head_left"",
+      ""distortion_model"": ""pinhole"",
       ""label_zh"": ""头部左目"",
       ""label_en"": ""HEAD L"",
       ""video_channel"": ""head_sbs"",
@@ -86,18 +94,22 @@ public static class CalibrationLiveQaSelfTest
       ""cell_order"": ""row_major_top_left"",
       ""rows"": 5,
       ""cols"": 5,
-      ""coverage_cells"": [2,2,2,1,0, 2,2,2,2,1, 2,2,3,2,2, 1,2,2,2,0, 0,1,2,1,0],
+      ""coverage_cells"": [2,2,2,2,1, 2,2,2,2,2, 2,2,3,2,2, 2,2,2,2,2, 1,2,2,2,2],
       ""cell_target_count"": 2,
-      ""coverage_ratio"": 0.60,
+      ""coverage_ratio"": 0.92,
+      ""ready_coverage"": 0.64,
       ""ready_threshold"": 0.52,
+      ""corners_ok"": true,
+      ""missing_corners"": [],
       ""status"": ""ready"",
-      ""missing_regions_zh"": [""右上"", ""左下""],
+      ""missing_regions_zh"": [],
       ""advice_zh"": ""头部左目已达标"",
       ""advice_en"": ""Head L ready"",
       ""advice_code"": ""READY""
     }},
     {{
       ""camera_id"": ""head_right"",
+      ""distortion_model"": ""pinhole"",
       ""label_zh"": ""头部右目"",
       ""label_en"": ""HEAD R"",
       ""video_channel"": ""head_sbs"",
@@ -112,15 +124,18 @@ public static class CalibrationLiveQaSelfTest
       ""coverage_cells"": [0,1,2,2,2, 1,2,2,2,2, 2,2,2,2,1, 0,1,2,1,0, 0,0,1,1,0],
       ""cell_target_count"": 2,
       ""coverage_ratio"": 0.44,
-      ""ready_threshold"": 0.52,
+      ""ready_coverage"": 0.64,
+      ""corners_ok"": false,
+      ""missing_corners"": [""top_left"", ""bottom_left"", ""bottom_right""],
       ""status"": ""collecting"",
-      ""missing_regions_zh"": [""左上"", ""底部""],
-      ""advice_zh"": ""补采头部右目左上角"",
-      ""advice_en"": ""Cover top-left of Head R"",
+      ""missing_regions_zh"": [""左上"", ""左下"", ""右下""],
+      ""advice_zh"": ""补采头部右目左上/左下/右下角"",
+      ""advice_en"": ""Cover corners of Head R"",
       ""advice_code"": ""FILL_CORNERS""
     }},
     {{
       ""camera_id"": ""left_wrist"",
+      ""distortion_model"": ""equidistant"",
       ""label_zh"": ""左腕相机"",
       ""label_en"": ""LEFT W"",
       ""video_channel"": ""left_wrist"",
@@ -132,18 +147,21 @@ public static class CalibrationLiveQaSelfTest
       ""cell_order"": ""row_major_top_left"",
       ""rows"": 5,
       ""cols"": 5,
-      ""coverage_cells"": [2,2,1,0,0, 2,2,2,1,0, 2,2,2,2,1, 1,2,2,1,0, 0,1,1,0,0],
+      ""coverage_cells"": [2,2,2,2,1, 2,2,2,2,2, 2,2,2,1,1, 1,1,1,1,0, 0,1,1,0,0],
       ""cell_target_count"": 2,
-      ""coverage_ratio"": 0.40,
-      ""ready_threshold"": 0.52,
+      ""coverage_ratio"": 0.48,
+      ""ready_coverage"": 0.72,
+      ""corners_ok"": false,
+      ""missing_corners"": [""bottom_left"", ""bottom_right""],
       ""status"": ""collecting"",
-      ""missing_regions_zh"": [""右上"", ""右下""],
-      ""advice_zh"": ""向右上移动标定板"",
-      ""advice_en"": ""Move board top-right"",
-      ""advice_code"": ""FILL_TOP_RIGHT""
+      ""missing_regions_zh"": [""左下"", ""右下""],
+      ""advice_zh"": ""请把标定板推到左下和右下角"",
+      ""advice_en"": ""Move board to bottom-left and bottom-right"",
+      ""advice_code"": ""FILL_BOTTOM_CORNERS""
     }},
     {{
       ""camera_id"": ""right_wrist"",
+      ""distortion_model"": ""equidistant"",
       ""label_zh"": ""右腕相机"",
       ""label_en"": ""RIGHT W"",
       ""video_channel"": ""right_wrist"",
@@ -158,7 +176,9 @@ public static class CalibrationLiveQaSelfTest
       ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,1, 1,1,2,2,2],
       ""cell_target_count"": 2,
       ""coverage_ratio"": 0.88,
-      ""ready_threshold"": 0.52,
+      ""ready_coverage"": 0.72,
+      ""corners_ok"": true,
+      ""missing_corners"": [],
       ""status"": ""ready"",
       ""missing_regions_zh"": [],
       ""advice_zh"": ""右腕已达标"",
@@ -167,14 +187,15 @@ public static class CalibrationLiveQaSelfTest
     }}
   ],
   ""targets"": [
-    {{ ""target_id"": ""intrinsic:head_left"", ""kind"": ""intrinsic"", ""ready"": true, ""coverage_ratio"": 0.60, ""status"": ""ready"" }},
-    {{ ""target_id"": ""intrinsic:head_right"", ""kind"": ""intrinsic"", ""ready"": false, ""coverage_ratio"": 0.44, ""status"": ""collecting"" }},
-    {{ ""target_id"": ""intrinsic:left_wrist"", ""kind"": ""intrinsic"", ""ready"": false, ""coverage_ratio"": 0.40, ""status"": ""collecting"" }},
-    {{ ""target_id"": ""intrinsic:right_wrist"", ""kind"": ""intrinsic"", ""ready"": true, ""coverage_ratio"": 0.88, ""status"": ""ready"" }},
+    {{ ""target_id"": ""intrinsic:head_left"", ""kind"": ""intrinsic"", ""ready"": true, ""coverage_ratio"": 0.92, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" }},
+    {{ ""target_id"": ""intrinsic:head_right"", ""kind"": ""intrinsic"", ""ready"": false, ""coverage_ratio"": 0.44, ""ready_coverage"": 0.64, ""corners_ok"": false, ""missing_corners"": [""top_left"", ""bottom_left"", ""bottom_right""], ""status"": ""collecting"" }},
+    {{ ""target_id"": ""intrinsic:left_wrist"", ""kind"": ""intrinsic"", ""ready"": false, ""coverage_ratio"": 0.48, ""ready_coverage"": 0.72, ""corners_ok"": false, ""missing_corners"": [""bottom_left"", ""bottom_right""], ""status"": ""collecting"" }},
+    {{ ""target_id"": ""intrinsic:right_wrist"", ""kind"": ""intrinsic"", ""ready"": true, ""coverage_ratio"": 0.88, ""ready_coverage"": 0.72, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" }},
     {{
       ""target_id"": ""stereo:head"",
       ""kind"": ""stereo"",
       ""ready"": false,
+      ""status"": ""collecting"",
       ""valid_pairs"": 16,
       ""target_pairs"": 20,
       ""left_coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 1,1,1,1,1, 0,0,0,0,0],
@@ -184,12 +205,121 @@ public static class CalibrationLiveQaSelfTest
       ""target_id"": ""handeye_pair:left_wrist_to_right_wrist"",
       ""kind"": ""handeye_pair"",
       ""ready"": false,
+      ""status"": ""collecting"",
       ""coverage_ratio"": 0.56,
       ""coverage_cells"": [2,2,2,1,0, 2,2,2,1,0, 2,2,2,1,0, 2,2,2,0,0, 0,0,0,0,0]
     }},
     {{ ""target_id"": ""handeye:left"", ""kind"": ""handeye"", ""ready"": false, ""samples"": 10, ""target"": 12 }},
     {{ ""target_id"": ""handeye:right"", ""kind"": ""handeye"", ""ready"": true, ""samples"": 12, ""target"": 12 }},
     {{ ""target_id"": ""fk"", ""kind"": ""fk"", ""ready"": true, ""samples"": 18, ""target"": 18 }}
+  ]
+}}";
+    }
+
+    private static string BuildAllReadyPayloadJson(long seq = 99)
+    {
+        return $@"{{
+  ""schema_version"": 1,
+  ""active"": true,
+  ""state"": ""streaming"",
+  ""stage"": ""intrinsic"",
+  ""session_id"": ""sess-all-ready"",
+  ""seq"": {seq},
+  ""updated_at_ms"": 1766700099999,
+  ""stale_after_ms"": 6000,
+  ""all_ready"": true,
+  ""ready_to_finalize"": true,
+  ""kept_segments_count"": 24,
+  ""pending_tasks"": 0,
+  ""overall_progress"": 1.0,
+  ""summary_advice_zh"": ""全部达标·可结束标定"",
+  ""summary_advice_en"": ""All cameras ready. You can finalize calibration."",
+  ""stereo_overlap"": {{ ""valid_pairs"": 24, ""target_pairs"": 20, ""ready"": true }},
+  ""handeye"": {{
+    ""left"": {{ ""samples"": 14, ""target"": 12, ""ready"": true }},
+    ""right"": {{ ""samples"": 14, ""target"": 12, ""ready"": true }}
+  }},
+  ""fk"": {{ ""samples"": 20, ""target"": 18, ""ready"": true }},
+  ""cameras"": [
+    {{
+      ""camera_id"": ""head_left"",
+      ""distortion_model"": ""pinhole"",
+      ""label_zh"": ""头部左目"",
+      ""label_en"": ""HEAD L"",
+      ""stream_port"": 12345,
+      ""uv_rect"": [0.0, 0.0, 0.5, 1.0],
+      ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2],
+      ""cell_target_count"": 2,
+      ""coverage_ratio"": 0.88,
+      ""ready_coverage"": 0.64,
+      ""corners_ok"": true,
+      ""missing_corners"": [],
+      ""status"": ""ready""
+    }},
+    {{
+      ""camera_id"": ""head_right"",
+      ""distortion_model"": ""pinhole"",
+      ""label_zh"": ""头部右目"",
+      ""label_en"": ""HEAD R"",
+      ""stream_port"": 12345,
+      ""uv_rect"": [0.5, 0.0, 0.5, 1.0],
+      ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2],
+      ""cell_target_count"": 2,
+      ""coverage_ratio"": 0.84,
+      ""ready_coverage"": 0.64,
+      ""corners_ok"": true,
+      ""missing_corners"": [],
+      ""status"": ""ready""
+    }},
+    {{
+      ""camera_id"": ""left_wrist"",
+      ""distortion_model"": ""equidistant"",
+      ""label_zh"": ""左腕相机"",
+      ""label_en"": ""LEFT W"",
+      ""stream_port"": 12346,
+      ""uv_rect"": [0.0, 0.0, 1.0, 1.0],
+      ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2],
+      ""cell_target_count"": 2,
+      ""coverage_ratio"": 0.84,
+      ""ready_coverage"": 0.72,
+      ""corners_ok"": true,
+      ""missing_corners"": [],
+      ""status"": ""ready""
+    }},
+    {{
+      ""camera_id"": ""right_wrist"",
+      ""distortion_model"": ""equidistant"",
+      ""label_zh"": ""右腕相机"",
+      ""label_en"": ""RIGHT W"",
+      ""stream_port"": 12347,
+      ""uv_rect"": [0.0, 0.0, 1.0, 1.0],
+      ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2],
+      ""cell_target_count"": 2,
+      ""coverage_ratio"": 0.88,
+      ""ready_coverage"": 0.72,
+      ""corners_ok"": true,
+      ""missing_corners"": [],
+      ""status"": ""ready""
+    }}
+  ],
+  ""targets"": [
+    {{ ""target_id"": ""intrinsic:head_left"", ""kind"": ""intrinsic"", ""status"": ""ready"", ""ready"": true, ""coverage_ratio"": 0.88, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [] }},
+    {{ ""target_id"": ""intrinsic:head_right"", ""kind"": ""intrinsic"", ""status"": ""ready"", ""ready"": true, ""coverage_ratio"": 0.84, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [] }},
+    {{ ""target_id"": ""intrinsic:left_wrist"", ""kind"": ""intrinsic"", ""status"": ""ready"", ""ready"": true, ""coverage_ratio"": 0.84, ""ready_coverage"": 0.72, ""corners_ok"": true, ""missing_corners"": [] }},
+    {{ ""target_id"": ""intrinsic:right_wrist"", ""kind"": ""intrinsic"", ""status"": ""ready"", ""ready"": true, ""coverage_ratio"": 0.88, ""ready_coverage"": 0.72, ""corners_ok"": true, ""missing_corners"": [] }},
+    {{
+      ""target_id"": ""stereo:head"",
+      ""kind"": ""stereo"",
+      ""status"": ""ready"",
+      ""ready"": true,
+      ""valid_pairs"": 24,
+      ""target_pairs"": 20,
+      ""left_coverage_ratio"": 0.60,
+      ""right_coverage_ratio"": 0.56
+    }},
+    {{ ""target_id"": ""handeye:left"", ""kind"": ""handeye"", ""ready"": true, ""samples"": 14, ""target"": 12 }},
+    {{ ""target_id"": ""handeye:right"", ""kind"": ""handeye"", ""ready"": true, ""samples"": 14, ""target"": 12 }},
+    {{ ""target_id"": ""fk"", ""kind"": ""fk"", ""ready"": true, ""samples"": 20, ""target"": 18 }}
   ]
 }}";
     }
@@ -201,9 +331,9 @@ public static class CalibrationLiveQaSelfTest
         t.Check(CalibrationQaSummary.TryParse(json, out CalibrationQaSummary s, out string err), $"valid calib_live_qa_v1 parsed ({err})");
         t.Check(s.SchemaVersion == 1 && s.Active && s.State == "streaming" && s.Stage == "intrinsic", "top-level state/stage/active");
         t.Check(s.SessionId == "sess-2026-001" && s.Seq == 42 && s.UpdatedAtMs == 1766700000123L && s.StaleAfterMs == 6000, "session/seq/timestamps");
-        t.Check(!s.ReadyToFinalize && s.KeptSegmentsCount == 14 && s.PendingTasks == 2, "counts & ready_to_finalize");
+        t.Check(s.HasAllReady && !s.AllReady && !s.IsAllReady && !s.ReadyToFinalize && s.KeptSegmentsCount == 14 && s.PendingTasks == 2, "counts & all_ready/ready_to_finalize");
         t.Near(s.OverallProgress, 0.68, 1e-5, "overall_progress");
-        t.Check(s.SummaryAdviceZh.Contains("左腕") && s.SummaryAdviceEn.Contains("left wrist"), "summary advice zh/en");
+        t.Check(s.SummaryAdviceZh.Contains("左腕") && s.SummaryAdviceEn.Contains("Left Wrist"), "summary advice zh/en");
 
         // Stereo / handeye / fk
         t.Check(s.StereoOverlap.ValidPairs == 16 && s.StereoOverlap.TargetPairs == 20 && !s.StereoOverlap.Ready, "stereo_overlap");
@@ -220,16 +350,25 @@ public static class CalibrationLiveQaSelfTest
         t.Near(headCams[0].UvRect.width, 0.5, 1e-6, "head_left uv_rect w");
         t.Near(headCams[1].UvRect.x, 0.5, 1e-6, "head_right uv_rect x");
         t.Check(headCams[0].CoverageCells.Length == 25 && headCams[0].CellTargetCount == 2, "head_left 5x5 grid");
-        t.Check(headCams[0].MissingRegionsZh.Count == 2 && headCams[0].AdviceCode == "READY", "missing_regions_zh & advice_code");
+        t.Near(headCams[0].ReadyCoverage, 0.64, 1e-5, "ready_coverage takes priority over legacy ready_threshold=0.52");
+        t.Check(headCams[0].IsReady && headCams[0].CornersOk && headCams[0].CoveredCornerCount == 4, "head_left passes strict hard gate");
+
+        QaCameraCoverage lw = s.FindCameraById("left_wrist");
+        t.Check(lw != null && !lw.IsReady && !lw.CornersOk && lw.CoveredCornerCount == 2 &&
+                QaCornerClusters.HasCorner(lw.MissingCornerMask, QaCornerCluster.BottomLeft) &&
+                QaCornerClusters.HasCorner(lw.MissingCornerMask, QaCornerCluster.BottomRight),
+            "left_wrist parses ready_coverage=0.72, corners_ok=false, missing_corners=[bottom_left,bottom_right]");
 
         QaCameraCoverage rw = s.FindCameraById("right_wrist");
-        t.Check(rw != null && rw.StreamPort == 12347 && rw.ImageRotation == 180 && rw.CellsCoordSpace == "stream" && rw.IsReady, "right_wrist 180 stream");
+        t.Check(rw != null && rw.StreamPort == 12347 && rw.ImageRotation == 180 && rw.CellsCoordSpace == "stream" && rw.IsReady, "right_wrist 180 stream ready");
 
         // All 9 targets
         t.Check(s.Targets.Count == 9, "all 9 targets parsed");
         QaTargetCoverage stereoTarget = s.FindTargetById("stereo:head");
         t.Check(stereoTarget != null && stereoTarget.LeftCoverageCells.Length == 25 && stereoTarget.RightCoverageCells.Length == 25,
             "stereo:head dual 5x5 grids parsed");
+        t.Near(stereoTarget.LeftReadyCoverage, 0.52, 1e-5, "stereo:head default left_ready_coverage = 0.52");
+        t.Near(stereoTarget.RightReadyCoverage, 0.48, 1e-5, "stereo:head default right_ready_coverage = 0.48");
         QaTargetCoverage pairTarget = s.FindTargetById("handeye_pair:left_wrist_to_right_wrist");
         t.Check(pairTarget != null && pairTarget.CoverageCells.Length == 25 && Math.Abs(pairTarget.CoverageRatio - 0.56f) < 1e-5f,
             "handeye_pair 5x5 grid parsed");
@@ -238,6 +377,124 @@ public static class CalibrationLiveQaSelfTest
         t.Check(!CalibrationQaSummary.TryParse("{\"schema_version\":2,\"active\":true}", out _, out _), "unsupported schema_version rejected");
         t.Check(!CalibrationQaSummary.TryParse("{bad json", out _, out _), "malformed JSON rejected");
         t.Check(!CalibrationQaSummary.TryParse("", out _, out _), "empty JSON rejected");
+        return t.Checks;
+    }
+
+    private static int RunHardGateAndFallbackTests()
+    {
+        Counter t = new Counter("QA_GATE");
+
+        // 1. Default threshold fallbacks when ready_coverage & ready_threshold are omitted (NEVER legacy 0.52!)
+        string omittedThresholdsJson = @"{
+  ""schema_version"": 1,
+  ""active"": true,
+  ""state"": ""streaming"",
+  ""stage"": ""intrinsic"",
+  ""session_id"": ""sess-fallback"",
+  ""seq"": 1,
+  ""advice_zh"": ""顶层advice_zh回退文案"",
+  ""cameras"": [
+    { ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.60, ""status"": ""ready"", ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 0,0,0,0,0, 0,0,0,0,0] },
+    { ""camera_id"": ""custom_eq"", ""distortion_model"": ""equidistant"", ""coverage_ratio"": 0.72, ""status"": ""ready"", ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2] },
+    { ""camera_id"": ""custom_fish"", ""distortion_model"": ""fisheye"", ""coverage_ratio"": 0.70, ""status"": ""ready"", ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2] },
+    { ""camera_id"": ""head_left"", ""coverage_ratio"": 0.56, ""status"": ""ready"", ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2] },
+    { ""camera_id"": ""head_right"", ""distortion_model"": ""pinhole"", ""coverage_ratio"": 0.64, ""status"": ""ready"", ""coverage_cells"": [2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2, 2,2,2,2,2] }
+  ],
+  ""targets"": [
+    {
+      ""target_id"": ""stereo:head"",
+      ""kind"": ""stereo"",
+      ""status"": ""ready"",
+      ""ready"": true,
+      ""left_coverage_ratio"": 0.51,
+      ""right_coverage_ratio"": 0.48
+    }
+  ]
+}";
+        t.Check(CalibrationQaSummary.TryParse(omittedThresholdsJson, out CalibrationQaSummary fb, out string fbErr), $"fallback payload parsed ({fbErr})");
+        t.Check(fb.SummaryAdviceZh == "顶层advice_zh回退文案", "top-level advice_zh fallback works when summary_advice_zh omitted");
+
+        QaCameraCoverage lw = fb.FindCameraById("left_wrist");
+        QaCameraCoverage eq = fb.FindCameraById("custom_eq");
+        QaCameraCoverage fish = fb.FindCameraById("custom_fish");
+        QaCameraCoverage hl = fb.FindCameraById("head_left");
+        QaCameraCoverage hr = fb.FindCameraById("head_right");
+        QaTargetCoverage st = fb.FindTargetById("stereo:head");
+
+        t.Near(lw.ReadyCoverage, 0.72, 1e-5, "left_wrist default fallback is 0.72 (NOT legacy 0.52)");
+        t.Near(eq.ReadyCoverage, 0.72, 1e-5, "distortion_model=equidistant default fallback is 0.72");
+        t.Near(fish.ReadyCoverage, 0.72, 1e-5, "distortion_model=fisheye default fallback is 0.72");
+        t.Near(hl.ReadyCoverage, 0.64, 1e-5, "head_left pinhole default fallback is 0.64 (NOT legacy 0.52)");
+        t.Near(hr.ReadyCoverage, 0.64, 1e-5, "head_right pinhole default fallback is 0.64");
+        t.Near(st.LeftReadyCoverage, 0.52, 1e-5, "stereo:head left default threshold = 0.52");
+        t.Near(st.RightReadyCoverage, 0.48, 1e-5, "stereo:head right default threshold = 0.48");
+
+        // Verify local 3-cell corner cluster fallback on left_wrist (bottom two rows zero -> missing BL (15,20,21) & BR (19,23,24))
+        t.Check(!lw.CornersOk && lw.CoveredCornerCount == 2 &&
+                !QaCornerClusters.HasCorner(lw.MissingCornerMask, QaCornerCluster.TopLeft) &&
+                !QaCornerClusters.HasCorner(lw.MissingCornerMask, QaCornerCluster.TopRight) &&
+                QaCornerClusters.HasCorner(lw.MissingCornerMask, QaCornerCluster.BottomLeft) &&
+                QaCornerClusters.HasCorner(lw.MissingCornerMask, QaCornerCluster.BottomRight),
+            "local 5x5 corner cluster fallback detects missing BL(15,20,21) & BR(19,23,24)");
+
+        // Hard gate rejects coverage below new default thresholds even when status=="ready"
+        t.Check(!lw.IsReady, "left_wrist 60% < 72% & missing corners is NOT ready");
+        t.Check(eq.IsReady, "equidistant 72% >= 72% & 4/4 corners & status=ready IS ready");
+        t.Check(!fish.IsReady, "fisheye 70% < 72% is NOT ready even with status=ready");
+        t.Check(!hl.IsReady, "pinhole head_left 56% < 64% is NOT ready (must not use old 52%)");
+        t.Check(hr.IsReady, "pinhole head_right 64% >= 64% & 4/4 corners & status=ready IS ready");
+        t.Check(!st.IsReady, "stereo:head with left=0.51 < 0.52 is NOT ready");
+
+        // 2. Strict status=="ready" check: "passed" / "ok" / "collecting" / "" NEVER count as ready!
+        string nonReadyStatusesJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 2,
+  ""all_ready"": false, ""ready_to_finalize"": true,
+  ""cameras"": [
+    { ""camera_id"": ""head_left"", ""coverage_ratio"": 0.96, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""passed"" },
+    { ""camera_id"": ""head_right"", ""coverage_ratio"": 0.96, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ok"" },
+    { ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.96, ""ready_coverage"": 0.72, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""collecting"" },
+    { ""camera_id"": ""right_wrist"", ""coverage_ratio"": 0.96, ""ready_coverage"": 0.72, ""corners_ok"": false, ""missing_corners"": [""右下""], ""status"": ""ready"" }
+  ]
+}";
+        CalibrationQaSummary.TryParse(nonReadyStatusesJson, out CalibrationQaSummary strictS, out _);
+        t.Check(!strictS.FindCameraById("head_left").IsReady, "status=passed is NOT ready (strict status==ready only)");
+        t.Check(!strictS.FindCameraById("head_right").IsReady, "status=ok is NOT ready (strict status==ready only)");
+        t.Check(!strictS.FindCameraById("left_wrist").IsReady, "status=collecting is NOT ready even at 96% coverage");
+        t.Check(!strictS.FindCameraById("right_wrist").IsReady &&
+                QaCornerClusters.HasCorner(strictS.FindCameraById("right_wrist").MissingCornerMask, QaCornerCluster.BottomRight),
+            "status=ready with 1 missing corner (右下) is NOT ready");
+        t.Check(!strictS.IsAllReady, "all_ready=false overrides ready_to_finalize=true");
+
+        // 3. Top-level all_ready=true CANNOT relax an unready camera (1 missing corner cluster!)
+        string serverBuggyAllReadyJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 3,
+  ""all_ready"": true, ""ready_to_finalize"": true,
+  ""cameras"": [
+    { ""camera_id"": ""head_left"", ""coverage_ratio"": 0.88, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" },
+    { ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.80, ""ready_coverage"": 0.72, ""corners_ok"": true, ""missing_corners"": [""top_left""], ""status"": ""ready"" }
+  ]
+}";
+        CalibrationQaSummary.TryParse(serverBuggyAllReadyJson, out CalibrationQaSummary noRelax, out _);
+        t.Check(!noRelax.FindCameraById("left_wrist").IsReady && !noRelax.IsAllReady,
+            "even 1 missing corner blocks both camera and top-level IsAllReady (never relaxes)");
+
+        // 4. Legacy ready_to_finalize fallback when all_ready omitted, still constrained by per-camera gates
+        string legacyFallbackReadyJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 4,
+  ""ready_to_finalize"": true,
+  ""cameras"": [
+    { ""camera_id"": ""head_left"", ""coverage_ratio"": 0.80, ""ready_threshold"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" }
+  ]
+}";
+        CalibrationQaSummary.TryParse(legacyFallbackReadyJson, out CalibrationQaSummary legacyOk, out _);
+        t.Check(!legacyOk.HasAllReady && legacyOk.IsAllReady, "ready_to_finalize fallback succeeds when all cameras pass hard gates");
+        t.Near(legacyOk.FindCameraById("head_left").ReadyCoverage, 0.64, 1e-5, "legacy ready_threshold honored when ready_coverage omitted");
+
+        // 5. All-ready payload passes every hard gate
+        CalibrationQaSummary.TryParse(BuildAllReadyPayloadJson(), out CalibrationQaSummary allOk, out _);
+        t.Check(allOk.IsAllReady && allOk.ReadyCameraCount == 4 && !allOk.HasAnyUnreadyCamera,
+            "full all_ready payload passes every camera, target, and top-level gate");
+
         return t.Checks;
     }
 
@@ -323,7 +580,7 @@ public static class CalibrationLiveQaSelfTest
         // 8. Terminal state (succeeded / failed / aborted) holds overview for ~6s then auto-collapses and stays dismissed
         CalibrationQaSummary.TryParse(BuildSamplePayloadJson(active: true, state: "verifying", sessionId: "S3", seq: 5), out CalibrationQaSummary s3Active, out _);
         sm.ApplyHttp200(s3Active, "\"etag-s3-5\"", 60.0f);
-        CalibrationQaSummary.TryParse(BuildSamplePayloadJson(active: false, state: "succeeded", stage: "verify", sessionId: "S3", seq: 6, readyToFinalize: true), out CalibrationQaSummary s3Done, out _);
+        CalibrationQaSummary.TryParse(BuildSamplePayloadJson(active: false, state: "succeeded", stage: "verify", sessionId: "S3", seq: 6, allReady: true, readyToFinalize: true), out CalibrationQaSummary s3Done, out _);
         QaStateUpdateResult rTerm = sm.ApplyHttp200(s3Done, "\"etag-s3-6\"", 61.0f);
         t.Check(sm.Phase == QaVisibilityPhase.TerminalHoldVisible && sm.ShouldShowOverview && !sm.ShouldShowHeatmaps && rTerm.DataChanged,
             "terminal succeeded enters TerminalHoldVisible (overview shown, video heatmap cleared)");
@@ -392,13 +649,49 @@ public static class CalibrationLiveQaSelfTest
         t.Near(rawRot.xMax, 400f, 1e-4, "raw + rot180 flips x to right edge");
         t.Near(rawRot.yMin, -225f, 1e-4, "raw + rot180 flips y to bottom edge");
 
-        // Calibration-grade non-occluding alpha ranges
+        // Exact 5x5 three-cell corner cluster mapping: (0,1,5), (3,4,9), (15,20,21), (19,23,24)
+        int classifiedCornerCells = 0;
+        for (int idx = 0; idx < 25; idx++)
+        {
+            int r = idx / 5;
+            int c = idx % 5;
+            bool isCorner = QaCornerClusters.TryClassifyCell(5, 5, r, c, out QaCornerCluster cl);
+            if (idx == 0 || idx == 1 || idx == 5)
+            {
+                t.Check(isCorner && cl == QaCornerCluster.TopLeft, $"cell {idx} in TL (0,1,5)");
+                classifiedCornerCells++;
+            }
+            else if (idx == 3 || idx == 4 || idx == 9)
+            {
+                t.Check(isCorner && cl == QaCornerCluster.TopRight, $"cell {idx} in TR (3,4,9)");
+                classifiedCornerCells++;
+            }
+            else if (idx == 15 || idx == 20 || idx == 21)
+            {
+                t.Check(isCorner && cl == QaCornerCluster.BottomLeft, $"cell {idx} in BL (15,20,21)");
+                classifiedCornerCells++;
+            }
+            else if (idx == 19 || idx == 23 || idx == 24)
+            {
+                t.Check(isCorner && cl == QaCornerCluster.BottomRight, $"cell {idx} in BR (19,23,24)");
+                classifiedCornerCells++;
+            }
+            else
+            {
+                t.Check(!isCorner, $"cell {idx} is NOT in any 3-cell corner cluster");
+            }
+        }
+        t.Check(classifiedCornerCells == 12, "exact 12 cells belong to the 4 three-cell corner clusters");
+
+        // Calibration-grade non-occluding alpha ranges (including missing corner cluster highlight!)
         t.Check(CalibrationHeatmapGraphic.OverlayCoveredFill.a >= 0.10f && CalibrationHeatmapGraphic.OverlayCoveredFill.a <= 0.18f,
             "covered fill alpha in [0.10, 0.18]");
         t.Check(CalibrationHeatmapGraphic.OverlayMissingFill.a >= 0.04f && CalibrationHeatmapGraphic.OverlayMissingFill.a <= 0.08f,
             "missing fill alpha in [0.04, 0.08]");
+        t.Check(CalibrationHeatmapGraphic.OverlayMissingCornerFill.a > 0f && CalibrationHeatmapGraphic.OverlayMissingCornerFill.a <= 0.10f,
+            "missing corner cluster fill alpha stays non-occluding (<= 0.10)");
 
-        // Mesh vertex population + seq deduplication + ClearAndHide zero vertices
+        // Mesh vertex population + seq deduplication + missing corner cluster L-bracket geometry + ClearAndHide
         GameObject host = new GameObject("TestHeatmapGraphic", typeof(RectTransform), typeof(CanvasRenderer), typeof(CalibrationHeatmapGraphic));
         try
         {
@@ -411,7 +704,10 @@ public static class CalibrationLiveQaSelfTest
                 "first ApplyCameras enables graphic and triggers rebuild");
             t.Check(!graphic.ApplyCameras(42, "S1", true, headCams) && graphic.VertexRebuildCount == 1,
                 "identical seq skips SetVerticesDirty()");
+            t.Check(graphic.GetSliceMissingCornerMask(0) == 0 && graphic.GetSliceMissingCornerMask(1) != 0,
+                "head_left has 0 missing corners while head_right carries missing corner mask");
 
+            Color32 expectedBracket = CalibrationHeatmapGraphic.OverlayMissingCornerBracket;
             using (VertexHelper vh = new VertexHelper())
             {
                 graphic.PopulateMeshForRect(vh, graphicRect);
@@ -420,6 +716,8 @@ public static class CalibrationLiveQaSelfTest
                 bool allInBounds = true;
                 bool hasLeftHalf = false;
                 bool hasRightHalf = false;
+                int bracketVertsLeftHalf = 0;
+                int bracketVertsRightHalf = 0;
                 for (int i = 0; i < vh.currentVertCount; i++)
                 {
                     vh.PopulateUIVertex(ref v, i);
@@ -430,8 +728,51 @@ public static class CalibrationLiveQaSelfTest
                     }
                     if (v.position.x < -1f) hasLeftHalf = true;
                     if (v.position.x > 1f) hasRightHalf = true;
+                    if (v.color.r == expectedBracket.r && v.color.g == expectedBracket.g &&
+                        v.color.b == expectedBracket.b && v.color.a == expectedBracket.a)
+                    {
+                        if (v.position.x < 0f) bracketVertsLeftHalf++;
+                        else bracketVertsRightHalf++;
+                    }
                 }
                 t.Check(allInBounds && hasLeftHalf && hasRightHalf, "all SBS heatmap vertices stay inside graphicRect and span both halves");
+                t.Check(bracketVertsLeftHalf == 0 && bracketVertsRightHalf > 0,
+                    $"missing corner L-brackets emitted ONLY on right SBS half (left={bracketVertsLeftHalf}, right={bracketVertsRightHalf})");
+            }
+
+            // Test raw + image_rotation=180 corner cluster flip (TL (0,1,5) flips to bottom-right quadrant)
+            QaCameraCoverage rotCam = new QaCameraCoverage
+            {
+                CameraId = "right_wrist",
+                Rows = 5,
+                Cols = 5,
+                CoverageCells = new int[25],
+                CellTargetCount = 2,
+                UvRect = fullUv,
+                CellsCoordSpace = "raw",
+                ImageRotation = 180,
+                MissingCornerMask = QaCornerClusters.TopLeftBit,
+            };
+            graphic.ApplyCameras(43, "S1", true, new List<QaCameraCoverage> { rotCam });
+            using (VertexHelper vhRot = new VertexHelper())
+            {
+                graphic.PopulateMeshForRect(vhRot, graphicRect);
+                UIVertex v = default;
+                int bracketVertsInBotRight = 0;
+                int bracketVertsElsewhere = 0;
+                for (int i = 0; i < vhRot.currentVertCount; i++)
+                {
+                    vhRot.PopulateUIVertex(ref v, i);
+                    if (v.color.r == expectedBracket.r && v.color.g == expectedBracket.g &&
+                        v.color.b == expectedBracket.b && v.color.a == expectedBracket.a)
+                    {
+                        // Flipped TL (0,1,5) lands on cols {3,4} (x >= 80) and rows {3,4} (y <= -45)
+                        if (v.position.x >= 79.5f && v.position.y <= -44.5f) bracketVertsInBotRight++;
+                        else bracketVertsElsewhere++;
+                    }
+                }
+                t.Check(bracketVertsInBotRight > 0 && bracketVertsElsewhere == 0,
+                    $"raw+rot180 flips TL(0,1,5) warning bracket cleanly to bottom-right (inBR={bracketVertsInBotRight}, other={bracketVertsElsewhere})");
             }
 
             graphic.ClearAndHide();
@@ -532,40 +873,107 @@ public static class CalibrationLiveQaSelfTest
         return t.Checks;
     }
 
-    private static int RunFontSafetyTests()
+    private static int RunFontSafetyAndCopyTests()
     {
         Counter t = new Counter("QA_FONT");
 
         // Simulating LegacyRuntime.ttf (ASCII-only, no CJK glyphs)
         Func<char, bool> asciiOnly = c => c >= 0x20 && c <= 0x7E;
-        string s1 = CalibrationQaFontHelper.SelectSafeText(asciiOnly, "请移动标定板至右上角", "Move board to top-right", "QA ACTIVE");
-        t.Check(s1 == "Move board to top-right" && CalibrationQaFontHelper.IsAsciiPrintable(s1),
-            "ASCII-only font falls back from Chinese to EN with zero non-ASCII chars");
+        string s1 = CalibrationQaFontHelper.SelectSafeText(asciiOnly, "未达标·继续采集（勿停止）", "NOT READY - KEEP COLLECTING (DO NOT STOP)", "NOT READY");
+        t.Check(s1 == "NOT READY - KEEP COLLECTING (DO NOT STOP)" && CalibrationQaFontHelper.IsAsciiPrintable(s1),
+            "ASCII-only font falls back from Chinese warning to EN warning with zero non-ASCII chars");
 
-        // If EN also has stray non-ASCII punctuation, it is sanitized safely
-        string s2 = CalibrationQaFontHelper.SelectSafeText(asciiOnly, "右腕完成", "Right wrist · 88% — ready", "READY");
-        t.Check(CalibrationQaFontHelper.IsAsciiPrintable(s2) && s2.Contains("Right wrist") && s2.Contains("88%"),
-            "non-ASCII punctuation sanitized for ASCII-only font");
+        // Non-ASCII punctuation & >= symbol sanitized cleanly on ASCII-only font
+        string s2 = CalibrationQaFontHelper.SelectSafeText(asciiOnly, "当前 48% / 需 ≥72%", "48% / ≥72% · Corners 2/4", "NOT READY");
+        t.Check(CalibrationQaFontHelper.IsAsciiPrintable(s2) && s2.Contains("48%") && s2.Contains(">=72%"),
+            "non-ASCII >= and middot sanitized cleanly for ASCII-only font");
 
-        // If EN is empty and font is ASCII-only, uses asciiDefault (never returns tofu Chinese!)
-        string s3 = CalibrationQaFontHelper.SelectSafeText(asciiOnly, "全部完成", "", "CALIB READY");
-        t.Check(s3 == "CALIB READY" && CalibrationQaFontHelper.IsAsciiPrintable(s3),
-            "empty EN falls back to asciiDefault on ASCII-only font");
+        // CJK font lacking only '≥' preserves Chinese by adapting '≥' -> '>='
+        Func<char, bool> cjkWithoutGeq = c => c != '≥';
+        string s3 = CalibrationQaFontHelper.SelectSafeText(cjkWithoutGeq, "当前 48% / 需 ≥72% · 角簇 2/4", "48% / >=72%", "NOT READY");
+        t.Check(s3.Contains("当前 48%") && s3.Contains(">=72%") && s3.Contains("角簇 2/4"),
+            "CJK font missing '≥' adapts symbol to '>=' without dropping Chinese copy");
 
-        // Partial glyph support (missing 1 char) -> falls back to EN (zero partial tofu)
+        // Partial CJK glyph support (missing Chinese char) -> falls back cleanly to EN (zero partial tofu)
         Func<char, bool> missingOneChar = c => c != '板';
         string s4 = CalibrationQaFontHelper.SelectSafeText(missingOneChar, "移动标定板", "Move calibration board", "MOVE");
         t.Check(s4 == "Move calibration board", "missing single CJK glyph falls back cleanly to EN");
 
-        // Full CJK font -> renders Chinese text
+        // Full CJK font -> renders Chinese text directly
         Func<char, bool> fullCjk = _ => true;
-        string s5 = CalibrationQaFontHelper.SelectSafeText(fullCjk, "请移动标定板", "Move board", "MOVE");
-        t.Check(s5 == "请移动标定板", "full CJK font renders Chinese copy");
+        string s5 = CalibrationQaFontHelper.SelectSafeText(fullCjk, "未达标·继续采集（勿停止）", "NOT READY", "NOT READY");
+        t.Check(s5 == "未达标·继续采集（勿停止）", "full CJK font renders Chinese hard-gate headline");
+
+        // Plain copy formatting & zero internal key leakage checks
+        CalibrationQaSummary.TryParse(BuildSamplePayloadJson(), out CalibrationQaSummary notReady, out _);
+        string zhHeadline = CalibrationQaCopyFormatter.FormatGateHeadlineZh(notReady);
+        string enHeadline = CalibrationQaCopyFormatter.FormatGateHeadlineEn(notReady);
+        string zhDetail = CalibrationQaCopyFormatter.FormatGateDetailZh(notReady);
+        string enDetail = CalibrationQaCopyFormatter.FormatGateDetailEn(notReady);
+        string zhAdvice = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(notReady);
+        string enAdvice = CalibrationQaCopyFormatter.FormatSummaryAdviceEn(notReady);
+        QaCameraCoverage lw = notReady.FindCameraById("left_wrist");
+        string lwProgZh = CalibrationQaCopyFormatter.FormatCameraProgressZh(lw);
+        string lwProgEn = CalibrationQaCopyFormatter.FormatCameraProgressEn(lw);
+
+        t.Check(zhHeadline == "未达标·继续采集（勿停止）", $"unready Zh headline exact ({zhHeadline})");
+        t.Check(enHeadline == "NOT READY - KEEP COLLECTING (DO NOT STOP)", $"unready En headline exact ({enHeadline})");
+        t.Check(lwProgZh.Contains("48%") && lwProgZh.Contains("≥72%") && lwProgZh.Contains("角簇 2/4") && lwProgZh.Contains("缺左下/右下"),
+            $"unready Zh camera progress shows gap & missing corners ({lwProgZh})");
+        t.Check(lwProgEn.Contains("48%") && lwProgEn.Contains(">=72%") && lwProgEn.Contains("Corners 2/4") && lwProgEn.Contains("BL/BR"),
+            $"unready En camera progress shows gap & missing corners ({lwProgEn})");
+        t.Check(!CalibrationQaCopyFormatter.ContainsInternalKeyLeak(zhHeadline) &&
+                !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(zhDetail) &&
+                !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(zhAdvice) &&
+                !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(enHeadline) &&
+                !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(enDetail) &&
+                !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(enAdvice),
+            "formatted operator copy has zero internal schema keys");
+
+        // Deliberately polluted backend advice containing internal keys is sanitized completely
+        string pollutedJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 50, ""all_ready"": false,
+  ""summary_advice_zh"": ""left_wrist 未达 ready_coverage，missing_corners 包含 top_left 和 bottom_right"",
+  ""summary_advice_en"": ""left_wrist failed ready_coverage with missing_corners top_left bottom_right"",
+  ""cameras"": [
+    {
+      ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.48, ""ready_coverage"": 0.72,
+      ""corners_ok"": false, ""missing_corners"": [""top_left"", ""bottom_right""], ""status"": ""collecting""
+    }
+  ]
+}";
+        CalibrationQaSummary.TryParse(pollutedJson, out CalibrationQaSummary polluted, out _);
+        string sanitizedZh = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(polluted);
+        string sanitizedEn = CalibrationQaCopyFormatter.FormatSummaryAdviceEn(polluted);
+        t.Check(!CalibrationQaCopyFormatter.ContainsInternalKeyLeak(sanitizedZh) && sanitizedZh.Contains("左腕相机"),
+            $"polluted Zh advice sanitized without internal keys ({sanitizedZh})");
+        t.Check(!CalibrationQaCopyFormatter.ContainsInternalKeyLeak(sanitizedEn) && sanitizedEn.Contains("Left Wrist"),
+            $"polluted En advice sanitized without internal keys ({sanitizedEn})");
+
+        // Missing-corner plain Chinese guidance when backend omits summary_advice_zh
+        string noAdviceJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""seq"": 51, ""all_ready"": false,
+  ""cameras"": [
+    {
+      ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.76, ""ready_coverage"": 0.72,
+      ""corners_ok"": false, ""missing_corners"": [""top_left"", ""bottom_right""], ""status"": ""collecting""
+    }
+  ]
+}";
+        CalibrationQaSummary.TryParse(noAdviceJson, out CalibrationQaSummary noAdv, out _);
+        string genAdviceZh = CalibrationQaCopyFormatter.FormatSummaryAdviceZh(noAdv);
+        t.Check(genAdviceZh.Contains("缺左上/右下角，请把标定板推到对应角落") && !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(genAdviceZh),
+            $"generated plain Zh corner guidance ({genAdviceZh})");
+
+        // All-ready headline
+        CalibrationQaSummary.TryParse(BuildAllReadyPayloadJson(), out CalibrationQaSummary readySum, out _);
+        t.Check(CalibrationQaCopyFormatter.FormatGateHeadlineZh(readySum) == "全部达标·可结束标定", "all_ready Zh headline exact");
+        t.Check(CalibrationQaCopyFormatter.FormatGateHeadlineEn(readySum) == "ALL READY - CAN FINALIZE", "all_ready En headline exact");
 
         return t.Checks;
     }
 
-    private static int RunUiWiringTests()
+    private static int RunUiWiringAndHardGateVisualTests()
     {
         Counter t = new Counter("QA_UI");
         bool savedToggle = CalibrationLiveQaManager.QaOverlayEnabled;
@@ -579,7 +987,6 @@ public static class CalibrationLiveQaSelfTest
         CalibrationQaOverviewPanel overview = null;
         try
         {
-            Transform videoT = window.transform.Find("Canvas/Frame/VideoViewport/VideoImage");
             Transform urdfOverlayT = window.transform.Find("Canvas/Frame/VideoViewport/CalibrationOverlay");
             Transform heatmapT = window.transform.Find("Canvas/Frame/VideoViewport/CalibrationHeatmap");
             Transform noSignalT = window.transform.Find("Canvas/Frame/VideoViewport/NoSignalOverlay");
@@ -605,7 +1012,7 @@ public static class CalibrationLiveQaSelfTest
                     $"CalibrationHeatmap matches VideoImage aspect-fit rect for {w}x{h}");
             }
 
-            // External CalibBar QA toggle button layout constraints (zero overlap with video, grab handle, URDF toggle, badge)
+            // External CalibBar QA toggle button layout constraints
             RectTransform canvasRect = window.transform.Find("Canvas").GetComponent<RectTransform>();
             Rect viewportBounds = Bounds(window.transform.Find("Canvas/Frame/VideoViewport"), canvasRect);
             Rect handleBounds = Bounds(window.transform.Find("Canvas/GrabHandleBar"), canvasRect);
@@ -626,9 +1033,7 @@ public static class CalibrationLiveQaSelfTest
             qaBtn.onClick.Invoke();
             t.Check(CalibrationLiveQaManager.QaOverlayEnabled && qaLbl.text == "QA ON", "clicking QaToggleBtn switches back to QA ON");
 
-            // 2x2 Overview panel creation, hidden-by-default, rendering, and host override editor.
-            // Spawn both HEAD window (slot 1 of 3) and overview panel at their exact production default poses
-            // relative to viewerPos = (0, 1.5, 0) so we can assert zero occlusion (P1-1 regression).
+            // 2x2 Overview panel creation, P1-1 clearance above HEAD window
             Vector3 viewerPos = new Vector3(0f, 1.5f, 0f);
             Quaternion viewerRot = Quaternion.identity;
             MultiCameraPortUtility.ComputeSpawnPose(
@@ -666,9 +1071,6 @@ public static class CalibrationLiveQaSelfTest
                     overview.GetComponentInChildren<FloatingWindowPointerDragger>(true) != null,
                 "overview panel is draggable via XRGrabInteractable + FloatingWindowPointerDragger");
 
-            // P1-1 regression: default overview bottom (including GrabHandleBar & all BoxColliders)
-            // must sit strictly above HEAD window top (including BorderOverlay, Header, VideoViewport)
-            // both in world Y and in viewer-eye ray elevation (zero overlap / zero occlusion).
             overview.SetVisible(true);
             Canvas.ForceUpdateCanvases();
             float headMaxWorldY = MaxWorldY(window.transform.Find("Canvas/BorderOverlay"), window.GetComponents<BoxCollider>());
@@ -683,6 +1085,7 @@ public static class CalibrationLiveQaSelfTest
             t.Check(overviewBotElev > headTopElev + 0.01f,
                 $"P1-1: overview bottom ray elevation ({overviewBotElev * Mathf.Rad2Deg:F2}deg) > HEAD top ({headTopElev * Mathf.Rad2Deg:F2}deg)");
 
+            // Case A: Partially ready payload (head_left & right_wrist ready; head_right & left_wrist unready; all_ready=false)
             CalibrationQaSummary.TryParse(BuildSamplePayloadJson(), out CalibrationQaSummary summary, out _);
             ResolvedQaEndpoint ep = new ResolvedQaEndpoint
             {
@@ -690,16 +1093,110 @@ public static class CalibrationLiveQaSelfTest
                 DisplayHost = "192.168.123.164",
                 Source = "video_peer",
             };
-            overview.SetVisible(true);
             overview.RenderSummary(summary, ep);
+
             t.Check(overview.LastStatePillText.Contains("INTRINSIC") && overview.LastStatePillText.Contains("STREAMING"),
                 $"overview state pill rendered ({overview.LastStatePillText})");
             t.Check(overview.LastEndpointSubtitle.Contains("192.168.123.164"), "overview displays resolved host");
-            t.Check(!string.IsNullOrEmpty(overview.LastRenderedAdvice), "overview advice banner populated");
-            if (!CalibrationQaFontHelper.SupportsCjk)
+
+            // STRICT NON-GREEN COLOR ASSERTIONS when not all ready!
+            t.Check(!CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastGateBannerColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastGateBannerAccentColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastReadyBadgeColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastProgressFillColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastStateDotColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastAdviceAccentColor),
+                "unready state NEVER uses green highlight on banner, badge, progress bar, dot, or advice accent");
+
+            // Unready tiles MUST NOT be green; ONLY status==ready tiles light green
+            t.Check(CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("head_left")),
+                "ready head_left tile lights green");
+            t.Check(CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("right_wrist")),
+                "ready right_wrist tile lights green");
+            t.Check(!CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("head_right")) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTilePercentColor("head_right")),
+                "unready head_right tile NEVER lights green");
+            t.Check(!CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("left_wrist")) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTilePercentColor("left_wrist")),
+                "unready left_wrist tile NEVER lights green");
+
+            // Overview mini-tile heatmap carries missing corner mask and renders bracket vertices
+            CalibrationHeatmapGraphic lwTileMap = overview.GetTileHeatmap("left_wrist");
+            t.Check(lwTileMap != null &&
+                    QaCornerClusters.HasCorner(lwTileMap.GetSliceMissingCornerMask(0), QaCornerCluster.BottomLeft) &&
+                    QaCornerClusters.HasCorner(lwTileMap.GetSliceMissingCornerMask(0), QaCornerCluster.BottomRight),
+                "overview 2x2 tile heatmap carries missing corner cluster mask for left_wrist");
+
+            // Banner headline & copy assertions (mode-aware for CJK vs ASCII headless)
+            bool hasCjk = CalibrationQaFontHelper.SupportsCjk;
+            if (hasCjk)
             {
+                t.Check(overview.LastGateBannerTitle.Contains("未达标") && overview.LastGateBannerTitle.Contains("勿停止"),
+                    $"CJK top banner warns not ready ({overview.LastGateBannerTitle})");
+                t.Check(overview.GetTileFootnoteText("left_wrist").Contains("48%") &&
+                        overview.GetTileFootnoteText("left_wrist").Contains("72%") &&
+                        overview.GetTileFootnoteText("left_wrist").Contains("缺左下/右下"),
+                    $"CJK left_wrist tile shows progress & missing corners ({overview.GetTileFootnoteText("left_wrist")})");
+            }
+            else
+            {
+                t.Check(overview.LastGateBannerTitle == CalibrationQaCopyFormatter.NotReadyHeadlineEn &&
+                        CalibrationQaFontHelper.IsAsciiPrintable(overview.LastGateBannerTitle),
+                    $"ASCII top banner warns not ready ({overview.LastGateBannerTitle})");
+                t.Check(overview.GetTileFootnoteText("left_wrist").Contains("48%") &&
+                        overview.GetTileFootnoteText("left_wrist").Contains(">=72%") &&
+                        overview.GetTileFootnoteText("left_wrist").Contains("BL/BR"),
+                    $"ASCII left_wrist tile shows progress & missing corners ({overview.GetTileFootnoteText("left_wrist")})");
                 t.Check(CalibrationQaFontHelper.IsAsciiPrintable(overview.LastRenderedAdvice),
                     "without CJK OS font, rendered advice is pure ASCII (zero tofu)");
+            }
+            t.Check(!CalibrationQaCopyFormatter.ContainsInternalKeyLeak(overview.LastGateBannerTitle) &&
+                    !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(overview.LastGateBannerDetail) &&
+                    !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(overview.LastRenderedAdvice) &&
+                    !CalibrationQaCopyFormatter.ContainsInternalKeyLeak(overview.GetTileFootnoteText("left_wrist")),
+                "rendered overview panel strings contain zero leaked internal keys");
+
+            // Case B: High coverage (80% >= 72%) but missing ONLY 1 corner cluster -> STILL NOT READY & NEVER GREEN!
+            string oneCornerMissingJson = @"{
+  ""schema_version"": 1, ""active"": true, ""state"": ""streaming"", ""stage"": ""intrinsic"", ""seq"": 43,
+  ""all_ready"": false, ""ready_to_finalize"": false, ""overall_progress"": 0.92,
+  ""cameras"": [
+    { ""camera_id"": ""head_left"", ""coverage_ratio"": 0.88, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" },
+    { ""camera_id"": ""head_right"", ""coverage_ratio"": 0.84, ""ready_coverage"": 0.64, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" },
+    { ""camera_id"": ""left_wrist"", ""coverage_ratio"": 0.80, ""ready_coverage"": 0.72, ""corners_ok"": false, ""missing_corners"": [""bottom_right""], ""status"": ""collecting"" },
+    { ""camera_id"": ""right_wrist"", ""coverage_ratio"": 0.88, ""ready_coverage"": 0.72, ""corners_ok"": true, ""missing_corners"": [], ""status"": ""ready"" }
+  ]
+}";
+            CalibrationQaSummary.TryParse(oneCornerMissingJson, out CalibrationQaSummary oneCornerSum, out _);
+            overview.RenderSummary(oneCornerSum, ep);
+            t.Check(!CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastGateBannerAccentColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastReadyBadgeColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastProgressFillColor) &&
+                    !CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("left_wrist")),
+                "missing even 1 corner cluster keeps both tile and top banner non-green warning");
+
+            // Case C: Full all_ready==true payload -> top banner, badge, progress bar, and all 4 tiles light green!
+            CalibrationQaSummary.TryParse(BuildAllReadyPayloadJson(seq: 99), out CalibrationQaSummary allReadySum, out _);
+            overview.RenderSummary(allReadySum, ep);
+            t.Check(CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastGateBannerAccentColor) &&
+                    CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastReadyBadgeColor) &&
+                    CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastProgressFillColor) &&
+                    CalibrationQaOverviewPanel.IsGreenHighlight(overview.LastStateDotColor),
+                "all_ready==true lights green on top banner accent, ready badge, progress bar, and state dot");
+            t.Check(CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("head_left")) &&
+                    CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("head_right")) &&
+                    CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("left_wrist")) &&
+                    CalibrationQaOverviewPanel.IsGreenHighlight(overview.GetTileStatusColor("right_wrist")),
+                "all_ready==true lights green on all 4 ready camera tiles");
+            if (hasCjk)
+            {
+                t.Check(overview.LastGateBannerTitle.Contains("全部达标") && overview.LastGateBannerTitle.Contains("可结束标定"),
+                    $"CJK all_ready headline rendered ({overview.LastGateBannerTitle})");
+            }
+            else
+            {
+                t.Check(overview.LastGateBannerTitle == CalibrationQaCopyFormatter.AllReadyHeadlineEn,
+                    $"ASCII all_ready headline rendered ({overview.LastGateBannerTitle})");
             }
 
             t.Check(!overview.IsHostEditorOpen, "host editor starts collapsed");

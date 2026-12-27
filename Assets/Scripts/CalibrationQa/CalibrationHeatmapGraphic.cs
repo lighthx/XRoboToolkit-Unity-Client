@@ -9,9 +9,10 @@ namespace XRoboToolkit.CalibrationQa
     /// Non-interactive UI graphic drawing 5x5 live calibration coverage heatmaps.
     /// When mounted inside a floating camera's VideoViewport (sibling of VideoImage and
     /// CalibrationOverlay), it mirrors VideoImage's aspect-fit RectTransform 1:1 in LateUpdate,
-    /// renders ultra-low-alpha fills + thin missing-cell borders so ChArUco corners stay
-    /// unobstructed, skips vertex rebuilds whenever seq is unchanged, and disables itself
-    /// (zero draw cost) when QA is hidden or idle.
+    /// renders ultra-low-alpha fills + thin missing-cell borders + sharp 90-degree missing
+    /// 3-cell corner-cluster warning brackets ((0,1,5)/(3,4,9)/(15,20,21)/(19,23,24)) so
+    /// ChArUco corner markers stay unobstructed, skips vertex rebuilds whenever seq is unchanged,
+    /// and disables itself (zero draw cost) when QA is hidden or idle.
     /// Also reusable inside the 2x2 Overview Card with CompactOverviewStyle = true.
     /// </summary>
     [RequireComponent(typeof(CanvasRenderer))]
@@ -27,23 +28,31 @@ namespace XRoboToolkit.CalibrationQa
             public int ImageRotation;
             public string CellsCoordSpace;
             public string CellOrder;
+            public int MissingCornerMask;
         }
 
-        // Calibration-grade video overlay palette:
+        // Calibration-grade video overlay palette (zero clipping, zero rounding, non-occluding alpha):
         // - covered cells: ultra-low alpha (0.10-0.18) cyan/emerald tint
         // - missing cells: subtle warning tint (0.04-0.08) + crisp thin border
+        // - missing 3-cell corner clusters: low-alpha (0.08) amber-orange fill + vivid sharp L-bracket
         public static readonly Color OverlayCoveredFill = new Color(0.16f, 0.86f, 0.68f, 0.14f);
         public static readonly Color OverlayPartialFill = new Color(0.22f, 0.76f, 0.96f, 0.11f);
         public static readonly Color OverlayMissingFill = new Color(0.98f, 0.42f, 0.28f, 0.06f);
         public static readonly Color OverlayCoveredBorder = new Color(0.20f, 0.88f, 0.72f, 0.30f);
         public static readonly Color OverlayPartialBorder = new Color(0.96f, 0.78f, 0.24f, 0.48f);
         public static readonly Color OverlayMissingBorder = new Color(0.98f, 0.52f, 0.26f, 0.56f);
+        public static readonly Color OverlayMissingCornerFill = new Color(1.00f, 0.48f, 0.12f, 0.08f);
+        public static readonly Color OverlayMissingCornerBorder = new Color(1.00f, 0.58f, 0.10f, 0.88f);
+        public static readonly Color OverlayMissingCornerBracket = new Color(1.00f, 0.36f, 0.08f, 0.96f);
 
         // High-contrast dark-backed palette for the compact 2x2 overview card mini-tiles.
         public static readonly Color OverviewCoveredFill = new Color(0.204f, 0.827f, 0.600f, 0.82f);
         public static readonly Color OverviewPartialFill = new Color(0.220f, 0.741f, 0.973f, 0.58f);
         public static readonly Color OverviewMissingFill = new Color(0.68f, 0.22f, 0.24f, 0.42f);
         public static readonly Color OverviewGridBorder = new Color(0.06f, 0.08f, 0.12f, 0.92f);
+        public static readonly Color OverviewMissingCornerFill = new Color(0.95f, 0.38f, 0.12f, 0.74f);
+        public static readonly Color OverviewMissingCornerBorder = new Color(1.00f, 0.70f, 0.16f, 0.96f);
+        public static readonly Color OverviewMissingCornerBracket = new Color(1.00f, 0.76f, 0.18f, 1.00f);
 
         public RectTransform TrackedVideoRect;
         public bool CompactOverviewStyle;
@@ -57,6 +66,15 @@ namespace XRoboToolkit.CalibrationQa
         public int SliceCount => _slices.Count;
         public long AppliedSeq => _appliedSeq;
         public int VertexRebuildCount { get; private set; }
+
+        public int GetSliceMissingCornerMask(int sliceIndex)
+        {
+            if (sliceIndex < 0 || sliceIndex >= _slices.Count)
+            {
+                return 0;
+            }
+            return _slices[sliceIndex].MissingCornerMask;
+        }
 
         protected override void Awake()
         {
@@ -212,7 +230,28 @@ namespace XRoboToolkit.CalibrationQa
                 ImageRotation = cam.ImageRotation,
                 CellsCoordSpace = cam.CellsCoordSpace ?? "stream",
                 CellOrder = cam.CellOrder ?? "row_major_top_left",
+                MissingCornerMask = cam.MissingCornerMask,
             };
+        }
+
+        public static bool IsCellInMissingCornerCluster(
+            int rows,
+            int cols,
+            int r,
+            int c,
+            int missingCornerMask,
+            out QaCornerCluster cluster)
+        {
+            cluster = QaCornerCluster.TopLeft;
+            if (missingCornerMask == 0)
+            {
+                return false;
+            }
+            if (!QaCornerClusters.TryClassifyCell(rows, cols, r, c, out cluster))
+            {
+                return false;
+            }
+            return QaCornerClusters.HasCorner(missingCornerMask, cluster);
         }
 
         /// <summary>
@@ -272,7 +311,34 @@ namespace XRoboToolkit.CalibrationQa
             out Color fillColor,
             out Color borderColor)
         {
+            SelectCellColors(count, targetCount, compactOverview, isMissingCornerCell: false, out fillColor, out borderColor);
+        }
+
+        public static void SelectCellColors(
+            int count,
+            int targetCount,
+            bool compactOverview,
+            bool isMissingCornerCell,
+            out Color fillColor,
+            out Color borderColor)
+        {
             int safeTarget = Mathf.Max(1, targetCount);
+
+            if (isMissingCornerCell && count < safeTarget)
+            {
+                if (compactOverview)
+                {
+                    fillColor = OverviewMissingCornerFill;
+                    borderColor = OverviewMissingCornerBorder;
+                }
+                else
+                {
+                    fillColor = OverlayMissingCornerFill;
+                    borderColor = OverlayMissingCornerBorder;
+                }
+                return;
+            }
+
             if (compactOverview)
             {
                 borderColor = OverviewGridBorder;
@@ -353,10 +419,25 @@ namespace XRoboToolkit.CalibrationQa
                             slice.ImageRotation,
                             slice.CellOrder);
 
-                        SelectCellColors(count, slice.TargetCount, CompactOverviewStyle, out Color fill, out Color border);
+                        bool inMissingCorner = IsCellInMissingCornerCluster(
+                            rows,
+                            cols,
+                            r,
+                            c,
+                            slice.MissingCornerMask,
+                            out _);
+
+                        SelectCellColors(
+                            count,
+                            slice.TargetCount,
+                            CompactOverviewStyle,
+                            inMissingCorner,
+                            out Color fill,
+                            out Color border);
+
                         float borderPx = CompactOverviewStyle
-                            ? 1.5f
-                            : (count <= 0 ? 1.8f : 1.2f) * pxScale;
+                            ? (inMissingCorner ? 1.8f : 1.5f)
+                            : (inMissingCorner ? 2.2f : (count <= 0 ? 1.8f : 1.2f)) * pxScale;
                         float inset = CompactOverviewStyle ? 0.5f : 0.75f * pxScale;
 
                         float x0 = cell.xMin + inset;
@@ -386,11 +467,104 @@ namespace XRoboToolkit.CalibrationQa
                         if (border.a > 0.001f)
                         {
                             Color bc = border * color;
-                            AddAxisAlignedQuad(vh, x0, y1 - t, x1, y1, bc);       // Top
-                            AddAxisAlignedQuad(vh, x0, y0, x1, y0 + t, bc);       // Bottom
-                            AddAxisAlignedQuad(vh, x0, y0 + t, x0 + t, y1 - t, bc); // Left
-                            AddAxisAlignedQuad(vh, x1 - t, y0 + t, x1, y1 - t, bc); // Right
+                            AddAxisAlignedQuad(vh, x0, y1 - t, x1, y1, bc);          // Top
+                            AddAxisAlignedQuad(vh, x0, y0, x1, y0 + t, bc);          // Bottom
+                            AddAxisAlignedQuad(vh, x0, y0 + t, x0 + t, y1 - t, bc);  // Left
+                            AddAxisAlignedQuad(vh, x1 - t, y0 + t, x1, y1 - t, bc);  // Right
                         }
+                    }
+                }
+
+                // Draw sharp 90-degree outer warning perimeter around every missing 3-cell corner cluster
+                // ((0,1,5) TL, (3,4,9) TR, (15,20,21) BL, (19,23,24) BR).
+                // Strictly inside each cell's rect (0 rounding, 0 clipping, unobstructed corner markers).
+                if (rows == 5 && cols == 5 && slice.MissingCornerMask != 0)
+                {
+                    AddMissingCornerClusterOutlines(vh, rect, in slice, pxScale);
+                }
+            }
+        }
+
+        private void AddMissingCornerClusterOutlines(
+            VertexHelper vh,
+            Rect graphicRect,
+            in HeatmapSlice slice,
+            float pxScale)
+        {
+            Color bracketColor = (CompactOverviewStyle
+                ? OverviewMissingCornerBracket
+                : OverlayMissingCornerBracket) * color;
+            float rawThickness = CompactOverviewStyle ? 2.2f : 3.2f * pxScale;
+            Rect[] clusterRects = new Rect[3];
+
+            for (int cIdx = 0; cIdx < QaCornerClusters.All.Length; cIdx++)
+            {
+                QaCornerCluster cluster = QaCornerClusters.All[cIdx];
+                if (!QaCornerClusters.HasCorner(slice.MissingCornerMask, cluster))
+                {
+                    continue;
+                }
+
+                int[] indices = QaCornerClusters.GetIndices(cluster);
+                for (int i = 0; i < 3; i++)
+                {
+                    int idx = indices[i];
+                    clusterRects[i] = ComputeCellLocalRect(
+                        graphicRect,
+                        slice.UvRect,
+                        slice.Rows,
+                        slice.Cols,
+                        idx / 5,
+                        idx % 5,
+                        slice.CellsCoordSpace,
+                        slice.ImageRotation,
+                        slice.CellOrder);
+                }
+
+                for (int i = 0; i < 3; i++)
+                {
+                    Rect cur = clusterRects[i];
+                    if (cur.width <= 0.5f || cur.height <= 0.5f)
+                    {
+                        continue;
+                    }
+
+                    float eps = Mathf.Max(0.5f, Mathf.Min(cur.width, cur.height) * 0.1f);
+                    bool hasTop = false;
+                    bool hasBottom = false;
+                    bool hasLeft = false;
+                    bool hasRight = false;
+
+                    for (int j = 0; j < 3; j++)
+                    {
+                        if (j == i) continue;
+                        Rect other = clusterRects[j];
+                        bool sameCol = Mathf.Abs(other.xMin - cur.xMin) < eps;
+                        bool sameRow = Mathf.Abs(other.yMin - cur.yMin) < eps;
+                        if (sameCol && Mathf.Abs(other.yMin - cur.yMax) < eps) hasTop = true;
+                        if (sameCol && Mathf.Abs(other.yMax - cur.yMin) < eps) hasBottom = true;
+                        if (sameRow && Mathf.Abs(other.xMax - cur.xMin) < eps) hasLeft = true;
+                        if (sameRow && Mathf.Abs(other.xMin - cur.xMax) < eps) hasRight = true;
+                    }
+
+                    float maxT = Mathf.Min(cur.width * 0.24f, cur.height * 0.24f);
+                    float t = Mathf.Clamp(rawThickness, 0.8f, Mathf.Max(0.8f, maxT));
+
+                    if (!hasTop)
+                    {
+                        AddAxisAlignedQuad(vh, cur.xMin, cur.yMax - t, cur.xMax, cur.yMax, bracketColor);
+                    }
+                    if (!hasBottom)
+                    {
+                        AddAxisAlignedQuad(vh, cur.xMin, cur.yMin, cur.xMax, cur.yMin + t, bracketColor);
+                    }
+                    if (!hasLeft)
+                    {
+                        AddAxisAlignedQuad(vh, cur.xMin, cur.yMin, cur.xMin + t, cur.yMax, bracketColor);
+                    }
+                    if (!hasRight)
+                    {
+                        AddAxisAlignedQuad(vh, cur.xMax - t, cur.yMin, cur.xMax, cur.yMax, bracketColor);
                     }
                 }
             }
