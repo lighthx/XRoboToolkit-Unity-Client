@@ -5,6 +5,7 @@ using LitJson;
 using Robot;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using XRoboToolkit.CalibrationQa;
 using XRoboToolkit.UrdfOverlay;
 
 /// <summary>
@@ -44,6 +45,9 @@ public class RemoteCameraWindow : MonoBehaviour
 
     [Tooltip("Optional text label inside NoSignalOverlay.")]
     public Text NoSignalLabel;
+
+    [Tooltip("Optional live calibration QA 5x5 coverage heatmap overlay graphic.")]
+    public CalibrationHeatmapGraphic CalibrationHeatmap;
 
     [Tooltip("Smooth follow interpolation speed for floating window Follow mode.")]
     public float SmoothFollowPositionSpeed = 6f;

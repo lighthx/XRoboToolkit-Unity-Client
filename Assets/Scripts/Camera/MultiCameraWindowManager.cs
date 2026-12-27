@@ -11,6 +11,7 @@ using UnityEngine.XR.Interaction.Toolkit.Inputs.Readers;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
 using UnityEngine.XR.Interaction.Toolkit.UI;
+using XRoboToolkit.CalibrationQa;
 
 /// <summary>
 /// Manages multiple independent, draggable 3D floating camera windows.
@@ -31,6 +32,8 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
     private readonly Dictionary<int, RemoteCameraWindow> _windowsByPort =
         new Dictionary<int, RemoteCameraWindow>();
     private readonly List<int> _windowOrder = new List<int>();
+    private readonly List<RemoteCameraWindow> _openWindowsCache = new List<RemoteCameraWindow>();
+    private CalibrationLiveQaManager _liveQaManager;
 
     private SetLERE _legacyStereoRenderer;
     private RemoteVideoProjectionRenderer _legacyProjectionRenderer;
@@ -49,6 +52,26 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
     public int ActiveWindowCount => _windowsByPort.Count;
     public IReadOnlyCollection<int> ActivePorts => _windowsByPort.Keys;
     public GameObject LauncherBarRoot => _launcherBarRoot;
+    public Transform FloatingRoot => EnsureFloatingRoot();
+    public CalibrationLiveQaManager LiveQaManager => _liveQaManager;
+
+    public bool TryGetWindow(int port, out RemoteCameraWindow window)
+    {
+        return _windowsByPort.TryGetValue(port, out window);
+    }
+
+    public IReadOnlyList<RemoteCameraWindow> GetOpenWindows()
+    {
+        _openWindowsCache.Clear();
+        for (int i = 0; i < _windowOrder.Count; i++)
+        {
+            if (_windowsByPort.TryGetValue(_windowOrder[i], out RemoteCameraWindow w) && w != null)
+            {
+                _openWindowsCache.Add(w);
+            }
+        }
+        return _openWindowsCache;
+    }
 
     public event Action<int> OnActiveWindowCountChanged;
 
@@ -67,6 +90,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         EnsureRayInteractorsCanGrab();
         EnsureFloatingRoot();
         CaptureReferenceAnchorFromCurrentViewer();
+        EnsureLiveQaManager();
         EnsureLauncherBar();
         TryAutoOpenFromLaunchArgs();
         if (_startupRecenterCoroutine != null)
@@ -74,6 +98,19 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             StopCoroutine(_startupRecenterCoroutine);
         }
         _startupRecenterCoroutine = StartCoroutine(RecenterAfterHeadsetPoseSettles());
+    }
+
+    private void EnsureLiveQaManager()
+    {
+        if (_liveQaManager == null)
+        {
+            _liveQaManager = GetComponent<CalibrationLiveQaManager>();
+            if (_liveQaManager == null)
+            {
+                _liveQaManager = gameObject.AddComponent<CalibrationLiveQaManager>();
+            }
+        }
+        _liveQaManager.Bind(this, GetComponent<UICameraCtrl>());
     }
 
     public void SetReferenceAnchor(Vector3 viewerPosition, Quaternion viewerRotation)
@@ -410,6 +447,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
             $"Opened draggable floating camera window on TCP :{config.Port} ({config.Width}x{config.Height}@{config.Fps}).");
 
         UpdateLauncherStatus();
+        _liveQaManager?.NotifyWindowOpened(window);
         OnActiveWindowCountChanged?.Invoke(_windowsByPort.Count);
         return window;
     }
@@ -604,6 +642,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         }
 
         PositionLauncherBar(_referenceAnchorPosition, _referenceAnchorRotation);
+        _liveQaManager?.RecenterOverviewPanel(_referenceAnchorPosition, _referenceAnchorRotation);
     }
 
     private void ReapplyInitialLayoutAfterSettle()
@@ -644,6 +683,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         }
 
         PositionLauncherBar(_referenceAnchorPosition, _referenceAnchorRotation);
+        _liveQaManager?.RecenterOverviewPanel(_referenceAnchorPosition, _referenceAnchorRotation);
     }
 
     private void PositionLauncherBar(Vector3 viewerPos, Quaternion viewerRot)
@@ -866,7 +906,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         rb.isKinematic = true;
 
         BoxCollider dragCollider = _launcherBarRoot.AddComponent<BoxCollider>();
-        dragCollider.size = new Vector3(760f * LauncherCanvasScale, 45f * LauncherCanvasScale, 0.03f);
+        dragCollider.size = new Vector3(870f * LauncherCanvasScale, 45f * LauncherCanvasScale, 0.03f);
         dragCollider.center = new Vector3(0f, 50f * LauncherCanvasScale, -0.01f);
 
         XRGrabInteractable grab = _launcherBarRoot.AddComponent<XRGrabInteractable>();
@@ -901,7 +941,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         canvas.worldCamera = Camera.main;
 
         RectTransform canvasRect = canvasObj.GetComponent<RectTransform>();
-        canvasRect.sizeDelta = new Vector2(820f, 140f);
+        canvasRect.sizeDelta = new Vector2(930f, 140f);
 
         Sprite roundedSprite = SpatialUiStyle.GetRoundedRectSprite();
         Sprite borderSprite = SpatialUiStyle.GetRoundedBorderSprite();
@@ -947,18 +987,24 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         barDragger.GrabInteractable = grab;
         barDragger.OnDragStarted += MarkUserMovedWindow;
 
-        CreateBarButton(canvasObj.transform, font, roundedSprite, "+ LEFT", new Vector2(-325f, -26f), new Vector2(120f, 50f),
+        CreateBarButton(canvasObj.transform, font, roundedSprite, "+ LEFT", new Vector2(-384f, -26f), new Vector2(114f, 50f),
             SpatialUiStyle.WithAlpha(SpatialUiStyle.LeftCameraColor, 0.30f), () => OpenWindowOnPort(MultiCameraPortUtility.LeftCameraPort));
-        CreateBarButton(canvasObj.transform, font, roundedSprite, "+ HEAD", new Vector2(-197f, -26f), new Vector2(120f, 50f),
+        CreateBarButton(canvasObj.transform, font, roundedSprite, "+ HEAD", new Vector2(-262f, -26f), new Vector2(114f, 50f),
             SpatialUiStyle.WithAlpha(SpatialUiStyle.HeadCameraColor, 0.30f), () => OpenWindowOnPort(MultiCameraPortUtility.HeadCameraPort));
-        CreateBarButton(canvasObj.transform, font, roundedSprite, "+ RIGHT", new Vector2(-69f, -26f), new Vector2(120f, 50f),
+        CreateBarButton(canvasObj.transform, font, roundedSprite, "+ RIGHT", new Vector2(-140f, -26f), new Vector2(114f, 50f),
             SpatialUiStyle.WithAlpha(SpatialUiStyle.RightCameraColor, 0.30f), () => OpenWindowOnPort(MultiCameraPortUtility.RightCameraPort));
-        CreateBarButton(canvasObj.transform, font, roundedSprite, "Open 3", new Vector2(59f, -26f), new Vector2(114f, 50f),
+        CreateBarButton(canvasObj.transform, font, roundedSprite, "Open 3", new Vector2(-21f, -26f), new Vector2(108f, 50f),
             SpatialUiStyle.ButtonSuccessColor, () => OpenConfiguredPorts());
-        CreateBarButton(canvasObj.transform, font, roundedSprite, "Reset All", new Vector2(189f, -26f), new Vector2(126f, 50f),
+        CreateBarButton(canvasObj.transform, font, roundedSprite, "Reset All", new Vector2(101f, -26f), new Vector2(120f, 50f),
             SpatialUiStyle.ButtonAccentColor, ResetAllWindows);
-        CreateBarButton(canvasObj.transform, font, roundedSprite, "Close All", new Vector2(323f, -26f), new Vector2(122f, 50f),
+        CreateBarButton(canvasObj.transform, font, roundedSprite, "Close All", new Vector2(227f, -26f), new Vector2(116f, 50f),
             SpatialUiStyle.ButtonDangerColor, CloseAllWindows);
+        GameObject qaBarBtnObj = CreateBarButton(canvasObj.transform, font, roundedSprite, "QA ON", new Vector2(359f, -26f), new Vector2(132f, 50f),
+            SpatialUiStyle.ButtonSuccessColor, CalibrationLiveQaManager.ToggleQaOverlay, "Btn_QaToggle");
+        CalibrationQaToggleButtonView qaBarToggleView = qaBarBtnObj.AddComponent<CalibrationQaToggleButtonView>();
+        qaBarToggleView.ButtonImage = qaBarBtnObj.GetComponent<Image>();
+        qaBarToggleView.ButtonLabel = qaBarBtnObj.GetComponentInChildren<Text>(true);
+        qaBarToggleView.Initialize();
 
         // Subtle grab handle pill under the launcher bar.
         GameObject barHandleObj = new GameObject("LauncherGrabHandlePill", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
@@ -979,7 +1025,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         UpdateLauncherStatus();
     }
 
-    private static void CreateBarButton(
+    private static GameObject CreateBarButton(
         Transform parent,
         Font font,
         Sprite backgroundSprite,
@@ -987,9 +1033,15 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         Vector2 anchoredPos,
         Vector2 size,
         Color bgColor,
-        Action onClick)
+        Action onClick,
+        string objectName = null)
     {
-        GameObject obj = new GameObject($"Btn_{label}", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
+        GameObject obj = new GameObject(
+            string.IsNullOrEmpty(objectName) ? $"Btn_{label}" : objectName,
+            typeof(RectTransform),
+            typeof(CanvasRenderer),
+            typeof(Image),
+            typeof(Button));
         obj.transform.SetParent(parent, false);
         RectTransform rect = obj.GetComponent<RectTransform>();
         rect.anchoredPosition = anchoredPos;
@@ -1019,6 +1071,7 @@ public sealed class MultiCameraWindowManager : MonoBehaviour
         txt.alignment = TextAnchor.MiddleCenter;
         txt.text = label;
         txt.raycastTarget = false;
+        return obj;
     }
 
     private void UpdateLauncherStatus()
