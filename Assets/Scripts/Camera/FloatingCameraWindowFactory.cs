@@ -6,6 +6,7 @@ using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.UI;
+using XRoboToolkit.CalibrationQa;
 
 /// <summary>
 /// Allows dragging a WorldSpace floating window with XR UI Press (Trigger / pinch)
@@ -803,6 +804,16 @@ public static class FloatingCameraWindowFactory
         UrdfJointMarkerGraphic jointMarkerGraphic = jointMarkerObj.AddComponent<UrdfJointMarkerGraphic>();
         jointMarkerGraphic.raycastTarget = false;
 
+        // Non-interactive 5x5 calibration QA heatmap overlay: sibling after CalibrationOverlay
+        // and below NoSignalOverlay, 1:1 mirrored to VideoImage, disabled (0 draw cost) when idle.
+        GameObject heatmapObj = CreateUiObject("CalibrationHeatmap", videoViewportObj.transform);
+        StretchFill(heatmapObj.GetComponent<RectTransform>());
+        CalibrationHeatmapGraphic heatmapGraphic = heatmapObj.AddComponent<CalibrationHeatmapGraphic>();
+        heatmapGraphic.raycastTarget = false;
+        heatmapGraphic.TrackedVideoRect = videoObj.GetComponent<RectTransform>();
+        heatmapGraphic.SyncToTrackedRect();
+        heatmapGraphic.enabled = false;
+
         // Opaque No-Signal placeholder shown when waiting or after stream timeout/disconnect
         // so operators are never misled by a frozen stale frame.
         GameObject noSignalObj = CreateUiObject("NoSignalOverlay", videoViewportObj.transform);
@@ -881,19 +892,19 @@ public static class FloatingCameraWindowFactory
         RectTransform calibBadgeRect = calibBadgeObj.GetComponent<RectTransform>();
         calibBadgeRect.anchorMin = new Vector2(0f, 0f);
         calibBadgeRect.anchorMax = new Vector2(1f, 1f);
-        calibBadgeRect.offsetMin = new Vector2(118f, 0f);
+        calibBadgeRect.offsetMin = new Vector2(180f, 0f);
         calibBadgeRect.offsetMax = new Vector2(0f, 0f);
         Text calibBadgeText = calibBadgeObj.AddComponent<Text>();
         calibBadgeText.font = font;
-        calibBadgeText.fontSize = 17;
+        calibBadgeText.fontSize = 16;
         calibBadgeText.fontStyle = FontStyle.Bold;
         calibBadgeText.color = SpatialUiStyle.StatusWaitingTextColor;
         calibBadgeText.alignment = TextAnchor.MiddleLeft;
         calibBadgeText.horizontalOverflow = HorizontalWrapMode.Wrap;
         calibBadgeText.verticalOverflow = VerticalWrapMode.Truncate;
         calibBadgeText.resizeTextForBestFit = true;
-        calibBadgeText.resizeTextMinSize = 11;
-        calibBadgeText.resizeTextMaxSize = 17;
+        calibBadgeText.resizeTextMinSize = 10;
+        calibBadgeText.resizeTextMaxSize = 16;
         calibBadgeText.raycastTarget = false;
         calibBadgeText.text = CalibrationOverlayController.BadgeNotAvailable;
 
@@ -906,6 +917,7 @@ public static class FloatingCameraWindowFactory
         window.VideoViewportRect = videoViewportRect;
         window.NoSignalOverlay = noSignalObj;
         window.NoSignalLabel = noSignalText;
+        window.CalibrationHeatmap = heatmapGraphic;
         window.StatusLabel = statusText;
         window.StatusDotImage = statusDot;
         window.ConfigureFloating(config.StreamId, config.Title, config.Port);
@@ -1020,7 +1032,7 @@ public static class FloatingCameraWindowFactory
             roundedSprite,
             "URDF ON",
             Vector2.zero,
-            new Vector2(110f, 36f),
+            new Vector2(96f, 36f),
             SpatialUiStyle.ButtonAccentColor,
             CalibrationOverlayController.ToggleSkeleton,
             out Image skeletonBtnImg,
@@ -1030,7 +1042,30 @@ public static class FloatingCameraWindowFactory
         skeletonBtnRect.anchorMax = new Vector2(0f, 0.5f);
         skeletonBtnRect.pivot = new Vector2(0f, 0.5f);
         skeletonBtnRect.anchoredPosition = Vector2.zero;
-        skeletonBtnTxt.fontSize = 17;
+        skeletonBtnTxt.fontSize = 16;
+
+        Button qaToggleBtn = CreateHeaderButton(
+            "QaToggleBtn",
+            calibBarObj.transform,
+            font,
+            roundedSprite,
+            "QA ON",
+            Vector2.zero,
+            new Vector2(74f, 36f),
+            SpatialUiStyle.ButtonSuccessColor,
+            CalibrationLiveQaManager.ToggleQaOverlay,
+            out Image qaBtnImg,
+            out Text qaBtnTxt);
+        RectTransform qaBtnRect = qaToggleBtn.GetComponent<RectTransform>();
+        qaBtnRect.anchorMin = new Vector2(0f, 0.5f);
+        qaBtnRect.anchorMax = new Vector2(0f, 0.5f);
+        qaBtnRect.pivot = new Vector2(0f, 0.5f);
+        qaBtnRect.anchoredPosition = new Vector2(100f, 0f);
+        qaBtnTxt.fontSize = 16;
+        CalibrationQaToggleButtonView qaToggleView = qaToggleBtn.gameObject.AddComponent<CalibrationQaToggleButtonView>();
+        qaToggleView.ButtonImage = qaBtnImg;
+        qaToggleView.ButtonLabel = qaBtnTxt;
+        qaToggleView.Initialize();
 
         CalibrationOverlayController overlayController = root.AddComponent<CalibrationOverlayController>();
         overlayController.Window = window;

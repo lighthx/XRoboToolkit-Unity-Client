@@ -18,6 +18,7 @@ public static class UrdfOverlayTestRunner
         UrdfOverlaySelfTest.Run();
         UrdfOverlayMeshSelfTest.Run();
         UrdfOverlayOfflineValidator.Run();
+        CalibrationLiveQaSelfTest.Run();
         Debug.Log("ALL_SELF_TESTS=PASS");
     }
 }

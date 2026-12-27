@@ -681,6 +681,9 @@ public partial class UICameraCtrl : MonoBehaviour
         }
     }
 
+    /// <summary>Read-only exposure of the active operator/robot audio host IP for live QA endpoint resolution.</summary>
+    public string ActiveAudioHost => activeAudioHost;
+
     public void OpenFloatingCameraPort(int port)
     {
         MultiCameraManager.OpenWindowOnPort(port);
